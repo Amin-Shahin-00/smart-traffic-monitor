@@ -1,0 +1,15 @@
+# Site settings for clips/poland_morning.ogv
+# Source: Wikimedia Commons, "Natężenie ruchu ulicznego w Tomaszowie Mazowieckim ... CC0" (public domain)
+# Fixed camera at a junction, early morning, FOG + wet road -> good test for the bad-weather handling.
+# Only the values that differ from config.yaml are written here.
+#
+# NOTE: this calibration is an ESTIMATE (crosswalk ~4 m deep, two lanes ~7 m wide),
+# not a tape measurement, so speeds from this clip are approximate.
+
+congestion:
+  road_polygon: [[0, 500], [400, 450], [900, 450], [1280, 470], [1280, 720], [0, 720]]
+  count_line: [[350, 540], [1000, 540]]
+
+calibration:
+  image_points: [[470, 553], [760, 553], [790, 613], [400, 613]]
+  world_points: [[0, 0], [7, 0], [7, 4], [0, 4]]

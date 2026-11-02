@@ -1,0 +1,305 @@
+"""Web dashboard (Flask) - three pages served by one small server.
+
+    /officer  - live map of all cameras (green/yellow/red), active problems with
+                how long they have lasted, alert history with snapshots,
+                and tomorrow's predicted hot-spots (where to place officers).
+    /public   - for drivers: which roads are free + suggested alternative route.
+    /stats    - daily and weekly reports: worst roads, peak times, causes.
+
+Run:   python dashboard/app.py      then open http://127.0.0.1:5000
+
+Optional protection: set OFFICER_PASSWORD in .env and the officer page,
+alerts and snapshots will ask for a password (user name: officer).
+"""
+import base64
+import os
+import sys
+import time
+from datetime import date, timedelta
+from functools import wraps
+from pathlib import Path
+
+import pandas as pd
+from flask import Flask, Response, jsonify, redirect, render_template, request, send_from_directory
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # so "import traffic" works
+from traffic import storage                                        # noqa: E402
+from traffic.config import load_config                             # noqa: E402
+from traffic.congestion import LEVEL                               # noqa: E402
+from traffic.predictor import local_times                          # noqa: E402
+from traffic.routing import suggest_route                          # noqa: E402
+
+cfg = load_config()
+DB = cfg["database"]
+SNAPS = cfg["snapshot_dir"]
+MODEL_PATH = Path(__file__).resolve().parent.parent / "models" / "jam_predictor.joblib"
+OFFLINE_AFTER_S = 60          # no data for 60 s -> camera shown as OFFLINE (grey)
+app = Flask(__name__)
+VENDOR = Path(__file__).resolve().parent / "static" / "vendor"
+CDN = {"leaflet.js": "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js",
+       "leaflet.css": "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css",
+       "chart.umd.min.js": "https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"}
+
+
+@app.context_processor
+def web_libraries():
+    """Use the downloaded copy of a library if it exists (works offline), else the internet copy."""
+    def lib(name):
+        return f"/static/vendor/{name}" if (VENDOR / name).exists() else CDN[name]
+    return {"lib": lib}
+
+
+# ---------------------------------------------------------------- security
+def is_officer():
+    password = os.environ.get("OFFICER_PASSWORD")
+    auth = request.authorization
+    return not password or bool(auth and auth.username == "officer" and auth.password == password)
+
+
+def login_required():
+    return Response("Officer login required", 401,
+                    {"WWW-Authenticate": 'Basic realm="Traffic officers"'})
+
+
+def officer_only(view):
+    """Ask for a password if OFFICER_PASSWORD is set (basic protection for the demo)."""
+    @wraps(view)
+    def wrapper(*args, **kwargs):
+        if not is_officer():
+            return login_required()
+        return view(*args, **kwargs)
+    return wrapper
+
+
+# ---------------------------------------------------------------- pages
+@app.route("/")
+def index():
+    return redirect("/public")
+
+
+@app.route("/officer")
+@officer_only
+def officer_page():
+    return render_template("officer.html", page="officer")
+
+
+@app.route("/public")
+def public_page():
+    nodes = cfg["road_network"]["nodes"]
+    return render_template("public.html", page="public", nodes=nodes)
+
+
+@app.route("/stats")
+def stats_page():
+    return render_template("stats.html", page="stats")
+
+
+# ---------------------------------------------------------------- data API
+def camera_statuses():
+    """Config cameras + their latest state from the database."""
+    states = {s["camera_id"]: s for s in storage.latest_states(DB)}
+    now = time.time()
+    out = []
+    for cam in cfg["cameras"]:
+        s = states.get(cam["id"], {})
+        status = s.get("status")
+        if not s or now - (s.get("ts") or 0) > OFFLINE_AFTER_S:
+            status = "OFFLINE"
+        problem = s.get("problem_since")
+        cam = {k: v for k, v in cam.items() if k != "stream_url"}   # never send stream addresses to browsers
+        out.append({**cam, "status": status, "vehicles": s.get("vehicles"),
+                    "has_live": bool(stream_source(cam["id"], s)) and status != "OFFLINE",
+                    "avg_speed": s.get("avg_speed"), "occupancy": s.get("occupancy"),
+                    "cause": s.get("cause"), "condition": s.get("condition"),
+                    "emergency": bool(s.get("emergency")), "light_mode": s.get("light_mode"),
+                    "updated": s.get("ts"),
+                    "problem_duration_s": (now - problem) if (problem and status in ("YELLOW", "RED"))
+                    else None})
+    return out
+
+
+@app.route("/api/cameras")
+def api_cameras():
+    data = camera_statuses()
+    # The public doesn't need the cause / emergency / live-view details
+    if request.args.get("public"):
+        keep = ("id", "name", "lat", "lon", "status", "avg_speed")
+        return jsonify([{k: c[k] for k in keep} for c in data])
+    if not is_officer():
+        return login_required()
+    return jsonify(data)
+
+
+# ---------------------------------------------------------------- live camera view
+def stream_source(camera_id, state=None):
+    """Where the camera's live stream is: reported by the camera itself, or fixed in config.yaml."""
+    if state is None:
+        state = next((s for s in storage.latest_states(DB) if s["camera_id"] == camera_id), {})
+    cam = next((c for c in cfg["cameras"] if c["id"] == camera_id), {})
+    return state.get("stream_url") or cam.get("stream_url")
+
+
+@app.route("/live/<camera_id>")
+@officer_only
+def live(camera_id):
+    """Relay the camera's live stream to a logged-in officer.
+
+    The browser only ever talks to this server (behind the officer password).
+    The edge device's address and STREAM_KEY stay secret.
+    """
+    import requests
+    url = stream_source(camera_id)
+    if not url:
+        return Response("No live video for this camera", 404)
+    key = os.environ.get("STREAM_KEY")
+    if key:
+        url += ("&" if "?" in url else "?") + f"key={key}"
+    try:
+        upstream = requests.get(url, stream=True, timeout=(3, 30))
+        upstream.raise_for_status()
+    except requests.RequestException:
+        return Response("Camera live view is not reachable right now", 503)
+
+    def relay():
+        try:
+            for chunk in upstream.iter_content(chunk_size=16384):
+                yield chunk
+        finally:
+            upstream.close()       # officer closed the view -> the camera stops streaming
+
+    return Response(relay(), content_type=upstream.headers.get("Content-Type"),
+                    headers={"Cache-Control": "no-store"})
+
+
+@app.route("/api/alerts")
+@officer_only
+def api_alerts():
+    return jsonify(storage.recent_alerts(DB, int(request.args.get("limit", 50))))
+
+
+@app.route("/snapshots/<path:name>")
+@officer_only
+def snapshot(name):
+    return send_from_directory(SNAPS, name)
+
+
+@app.route("/api/network")
+def api_network():
+    statuses = {c["id"]: c["status"] for c in camera_statuses()}
+    net = cfg["road_network"]
+    edges = [{**e, "status": statuses.get(e["camera"]),
+              "coords": [[net["nodes"][e["from"]]["lat"], net["nodes"][e["from"]]["lon"]],
+                         [net["nodes"][e["to"]]["lat"], net["nodes"][e["to"]]["lon"]]]}
+             for e in net["edges"]]
+    return jsonify({"nodes": net["nodes"], "edges": edges})
+
+
+@app.route("/api/route")
+def api_route():
+    statuses = {c["id"]: c["status"] for c in camera_statuses()}
+    return jsonify(suggest_route(cfg["road_network"], statuses,
+                                 request.args.get("from", "A"), request.args.get("to", "C")))
+
+
+@app.route("/api/stats")
+def api_stats():
+    """Daily or weekly report computed from the stored readings."""
+    period = request.args.get("period", "day")
+    days = 7 if period == "week" else 1
+    rows = storage.readings_since(DB, time.time() - days * 86400)
+    if not rows:
+        return jsonify({"empty": True})
+    df = pd.DataFrame(rows)
+    df = df[df["status"].isin(LEVEL)]
+    df["time"] = local_times(df["ts"])     # local clock, not UTC
+    df["hour"] = df["time"].dt.hour
+    df["weekday"] = df["time"].dt.weekday
+    df["level"] = df["status"].map(LEVEL)
+    df = df.sort_values(["camera_id", "ts"])
+    # Seconds each reading "covers" = gap to the next reading (capped at 10 min)
+    df["dt"] = df.groupby("camera_id")["ts"].diff(-1).abs().fillna(5).clip(upper=600)
+
+    names = {c["id"]: c["name"] for c in cfg["cameras"]}
+    worst = []
+    for cam_id, g in df.groupby("camera_id"):
+        worst.append({"camera_id": cam_id, "name": names.get(cam_id, cam_id),
+                      "red_minutes": round(g.loc[g.status == "RED", "dt"].sum() / 60, 1),
+                      "yellow_minutes": round(g.loc[g.status == "YELLOW", "dt"].sum() / 60, 1),
+                      "avg_speed": round(float(g["avg_speed"].mean()), 1),
+                      "avg_occupancy": round(float(g["occupancy"].mean()), 1)})
+    worst.sort(key=lambda w: -w["red_minutes"])
+
+    by_hour = df.groupby("hour").agg(occupancy=("occupancy", "mean"), level=("level", "mean"))
+    hourly = [{"hour": int(h), "occupancy": round(float(r.occupancy), 1),
+               "level": round(float(r.level), 2)} for h, r in by_hour.iterrows()]
+    peaks = sorted(hourly, key=lambda h: -h["occupancy"])[:3]
+
+    result = {"period": period, "worst_roads": worst, "hourly": hourly,
+              "peak_hours": [p["hour"] for p in peaks], "readings": len(df)}
+
+    if period == "week":
+        day_names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        heat = df.groupby(["weekday", "hour"])["level"].mean().reset_index()
+        result["heatmap"] = [{"day": day_names[int(r.weekday)], "weekday": int(r.weekday),
+                              "hour": int(r.hour), "level": round(float(r.level), 2)}
+                             for r in heat.itertuples()]
+        daily = df.groupby(df["time"].dt.date).apply(
+            lambda g: g.loc[g.status == "RED", "dt"].sum() / 60)
+        result["daily_red_minutes"] = [{"date": str(d), "minutes": round(float(m), 1)}
+                                       for d, m in daily.items()]
+
+    alerts = [a for a in storage.recent_alerts(DB, 1000) if a["ts"] >= time.time() - days * 86400]
+    opened = [a for a in alerts if a["type"] == "ALERT"]
+    causes = {}
+    for a in opened:
+        causes[a["cause"] or "unknown"] = causes.get(a["cause"] or "unknown", 0) + 1
+    durations = [a["resolved_ts"] - a["ts"] + (a["duration_s"] or 0)
+                 for a in opened if a["resolved_ts"]]
+    result["alerts"] = {"count": len(opened), "by_cause": causes,
+                        "avg_minutes_to_clear": round(sum(durations) / len(durations) / 60, 1)
+                        if durations else None}
+    return jsonify(result)
+
+
+@app.route("/api/forecast")
+@officer_only
+def api_forecast():
+    """Tomorrow's predicted hot-spots (needs tools/train_predictor.py to be run once)."""
+    if not MODEL_PATH.exists():
+        return jsonify({"available": False})
+    import joblib
+    from traffic.predictor import officer_plan
+    model = joblib.load(MODEL_PATH)
+    tomorrow = date.today() + timedelta(days=1)
+    names = {c["id"]: c["name"] for c in cfg["cameras"]}
+    plan = officer_plan(model.forecast_day(tomorrow))
+    for p in plan:
+        p["name"] = names.get(p["camera_id"], p["camera_id"])
+    return jsonify({"available": True, "date": str(tomorrow), "plan": plan})
+
+
+@app.route("/api/ingest", methods=["POST"])
+def api_ingest():
+    """Edge devices (Raspberry Pi / Jetson) send their numbers here.
+    In a real deployment protect this with an API key per device (INGEST_KEY in .env)."""
+    key = os.environ.get("INGEST_KEY")
+    if key and request.headers.get("X-Api-Key") != key:
+        return jsonify({"error": "bad key"}), 403
+    msg = request.get_json(force=True)
+    payload = msg["payload"]
+    if msg.get("snapshot_b64"):
+        os.makedirs(SNAPS, exist_ok=True)
+        name = f"{payload['camera_id']}_{int(time.time() * 1000)}.jpg"
+        with open(os.path.join(SNAPS, name), "wb") as f:
+            f.write(base64.b64decode(msg["snapshot_b64"]))
+        payload["snapshot"] = name
+    if msg["kind"] == "alert":
+        storage.save_alert(DB, payload)
+    else:
+        storage.save_reading(DB, payload)
+    return jsonify({"ok": True})
+
+
+if __name__ == "__main__":
+    storage.connect(DB).close()   # make sure the database file and tables exist
+    app.run(host=cfg["server"]["host"], port=cfg["server"]["port"], debug=False)

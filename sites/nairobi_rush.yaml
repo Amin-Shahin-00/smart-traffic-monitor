@@ -1,0 +1,14 @@
+# Site settings for clips/nairobi_rush.webm
+# Source: Wikimedia Commons, "Rush hour in Nairobi" (CC BY-SA 4.0)
+# A real jam filmed from INSIDE a car (not a street camera). The camera itself moves a
+# little, so speeds are only rough; we use this clip to check that a jam is detected as RED.
+# Video is 3840 x 2160 (4K), so the pixel numbers are big.
+
+congestion:
+  road_polygon: [[0, 1000], [3840, 1000], [3840, 2160], [0, 2160]]
+  count_line: [[0, 1500], [3840, 1500]]
+
+calibration:
+  image_points: []          # no road rectangle -> use the simple rule below
+  world_points: []
+  meters_per_pixel: 0.0025  # a 1.8 m wide car is about 700 px wide in this view

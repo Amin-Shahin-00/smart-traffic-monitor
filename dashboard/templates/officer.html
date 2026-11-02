@@ -1,0 +1,248 @@
+{% extends "base.html" %}
+{% block title %}Officer Dashboard{% endblock %}
+{% block content %}
+<div class="grid">
+  <div>
+    <div class="card">
+      <h2>Live camera map</h2>
+      <div class="legend muted">
+        <span>● <b style="color:#1f9d55">Green</b> free flow</span>
+        <span>● <b style="color:#e0a800">Yellow</b> building</span>
+        <span>● <b style="color:#d93025">Red</b> congested</span>
+        <span>● <b style="color:#8a8f98">Grey</b> offline</span>
+      </div>
+      <div id="map" class="map"></div>
+    </div>
+    <div class="card">
+      <h2>All cameras</h2>
+      <div class="table-wrap"><table id="cams"></table></div>
+    </div>
+  </div>
+  <div>
+    <div class="card" id="emergencyCard" style="display:none"></div>
+    <div class="card">
+      <h2>Active problems</h2>
+      <div class="table-wrap"><table id="active"></table></div>
+    </div>
+    <div class="card">
+      <h2>Alert history</h2>
+      <div class="table-wrap"><table id="alerts"></table></div>
+    </div>
+    <div class="card">
+      <h2>Tomorrow: where to place officers</h2>
+      <div id="forecast" class="muted">Loading...</div>
+    </div>
+  </div>
+</div>
+
+<!-- Live camera window (opens when the officer presses "View camera") -->
+<div id="camModal" class="modal" onclick="if (event.target === this) closeCamera()">
+  <div class="modal-box">
+    <div class="modal-head">
+      <div>
+        <div id="camTitle" class="modal-title"></div>
+        <div id="camInfo" class="muted"></div>
+      </div>
+      <button class="btn-grey" onclick="closeCamera()">✕ Close</button>
+    </div>
+    <div class="video-wrap">
+      <img id="camVideo" alt="live camera">
+      <div id="camNoVideo" class="no-video"></div>
+      <span id="liveBadge" class="live-badge">● LIVE</span>
+    </div>
+    <div class="modal-foot muted">
+      🔒 Faces and plates are blurred. Nothing is recorded - the camera only streams while this window is open.
+      <a id="camMapLink" target="_blank">Open location in Google Maps ↗</a>
+    </div>
+  </div>
+</div>
+
+<!-- Pop-up notices for new alerts -->
+<div id="toasts"></div>
+{% endblock %}
+{% block scripts %}
+<script>
+const map = makeMap("map");
+const markers = {};
+let cams = [], alertsCache = [], openCamId = null;
+let seenAlerts = null;           // alert ids already shown (null = first load)
+
+// ------------------------------------------------------------ the "View camera" button
+function viewBtn(id, small) {
+  return `<button class="${small ? "btn-view sm" : "btn-view"}" onclick="openCamera('${id}')">📹 View camera</button>`;
+}
+
+function openCamera(id) {
+  const c = cams.find(x => x.id === id);
+  if (!c) return;
+  openCamId = id;
+  document.getElementById("camTitle").innerHTML = `${c.name} <span class="muted">(${c.id})</span> ${badge(c.status)}`;
+  document.getElementById("camMapLink").href = `https://maps.google.com/?q=${c.lat},${c.lon}`;
+  const video = document.getElementById("camVideo"), none = document.getElementById("camNoVideo");
+  if (c.has_live) {
+    // a new address every time so the browser opens a fresh live connection
+    video.src = `/live/${id}?t=${Date.now()}`;
+    video.style.display = "block"; none.style.display = "none";
+    document.getElementById("liveBadge").style.display = "inline-block";
+    video.onerror = () => showNoVideo(c, "The live view could not be reached (camera or network problem).");
+  } else {
+    showNoVideo(c, "This camera has no live video connected (simulated camera or offline).");
+  }
+  updateCamInfo();
+  document.getElementById("camModal").classList.add("open");
+}
+
+function showNoVideo(c, reason) {
+  const video = document.getElementById("camVideo"), none = document.getElementById("camNoVideo");
+  video.removeAttribute("src"); video.style.display = "none";
+  document.getElementById("liveBadge").style.display = "none";
+  // Fall back to the latest alert snapshot of this camera, if there is one
+  const snap = alertsCache.find(a => a.camera_id === c.id && a.snapshot);
+  none.innerHTML = `<p>${reason}</p>` + (snap
+    ? `<p class="muted">Last alert snapshot (${new Date(snap.ts * 1000).toLocaleTimeString()}):</p>
+       <img src="/snapshots/${snap.snapshot}" style="max-width:100%;border-radius:6px">` : "");
+  none.style.display = "block";
+}
+
+function updateCamInfo() {
+  const c = cams.find(x => x.id === openCamId);
+  if (!c) return;
+  document.getElementById("camInfo").innerHTML =
+    `${c.problem_duration_s ? "Problem for <b>" + fmtDuration(c.problem_duration_s) + "</b> · " : ""}` +
+    `${c.cause && c.status !== "GREEN" ? "Likely cause: " + c.cause + " · " : ""}` +
+    `Speed ${c.avg_speed == null ? "-" : c.avg_speed.toFixed(0) + " km/h"} · ` +
+    `Occupancy ${c.occupancy == null ? "-" : c.occupancy.toFixed(0) + "%"}`;
+}
+
+function closeCamera() {
+  const video = document.getElementById("camVideo");
+  video.onerror = null;
+  video.removeAttribute("src");     // closes the connection -> the camera stops streaming
+  openCamId = null;
+  document.getElementById("camModal").classList.remove("open");
+}
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeCamera(); });
+
+// ------------------------------------------------------------ pop-up notice for new alerts
+function beep() {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const o = ctx.createOscillator(); o.frequency.value = 880; o.connect(ctx.destination);
+    o.start(); o.stop(ctx.currentTime + 0.25);
+  } catch (e) { /* the browser may block sound until the page is clicked once */ }
+}
+
+function toast(a) {
+  const c = cams.find(x => x.id === a.camera_id) || {name: a.camera_id};
+  const el = document.createElement("div");
+  el.className = "toast " + (a.status === "RED" ? "red" : "yellow");
+  el.innerHTML = `<b>🚨 ${a.type === "REMINDER" ? "Still blocked" : "New alert"}: ${c.name}</b>
+    <div>${badge(a.status)} for ${fmtDuration(a.duration_s)} · ${a.cause || "cause unknown"}</div>
+    <div class="toast-actions">${viewBtn(a.camera_id, true)}
+      <button class="btn-grey sm" onclick="this.closest('.toast').remove()">Dismiss</button></div>`;
+  el.querySelector(".btn-view").addEventListener("click", () => el.remove());
+  document.getElementById("toasts").appendChild(el);
+  beep();
+  setTimeout(() => el.remove(), 60000);
+}
+
+// ------------------------------------------------------------ live data
+async function refresh() {
+  const res = await fetch("/api/cameras");
+  if (!res.ok) return;
+  cams = await res.json();
+
+  // 1) map markers, colored by status
+  if (map) cams.forEach(c => {
+    const popup = `<b>${c.name}</b> (${c.id})<br>${badge(c.status)}<br>
+      Speed: ${c.avg_speed == null ? "-" : c.avg_speed.toFixed(0) + " km/h"} |
+      Occupancy: ${c.occupancy == null ? "-" : c.occupancy.toFixed(0) + "%"}<br>
+      ${c.problem_duration_s ? "Problem for " + fmtDuration(c.problem_duration_s) + "<br>" : ""}
+      ${c.cause && c.status !== "GREEN" ? "Cause: " + c.cause + "<br>" : ""}
+      <div style="margin-top:6px">${viewBtn(c.id, true)}</div>`;
+    if (!markers[c.id]) {
+      markers[c.id] = L.circleMarker([c.lat, c.lon], {radius: 13, weight: 2, color: "#fff", fillOpacity: .95})
+        .addTo(map).bindPopup(popup);
+    }
+    markers[c.id].setStyle({fillColor: color(c.status)}).setPopupContent(popup);
+  });
+
+  // 2) table of all cameras
+  document.getElementById("cams").innerHTML =
+    "<tr><th>Camera</th><th>Status</th><th>Vehicles</th><th>Speed</th><th>Occ.</th><th>Light</th><th></th></tr>" +
+    cams.map(c => `<tr><td>${c.name}<div class="muted">${c.id}${c.has_live ? " · 📹 live" : ""}</div></td>
+      <td>${badge(c.status)}</td><td>${c.vehicles ?? "-"}</td>
+      <td>${c.avg_speed == null ? "-" : c.avg_speed.toFixed(0)}</td>
+      <td>${c.occupancy == null ? "-" : c.occupancy.toFixed(0) + "%"}</td>
+      <td>${c.light_mode || "-"}</td><td>${viewBtn(c.id, true)}</td></tr>`).join("");
+
+  // 3) active problems (yellow + red), longest first - each with a View camera button
+  const active = cams.filter(c => c.status === "RED" || c.status === "YELLOW")
+                     .sort((a, b) => (b.problem_duration_s || 0) - (a.problem_duration_s || 0));
+  document.getElementById("active").innerHTML = active.length
+    ? "<tr><th>Road</th><th>Status</th><th>Lasting</th><th>Likely cause</th><th></th></tr>" +
+      active.map(c => `<tr><td>${c.name}</td><td>${badge(c.status)}</td>
+        <td><b>${fmtDuration(c.problem_duration_s)}</b></td><td>${c.cause || "-"}</td>
+        <td>${viewBtn(c.id)}</td></tr>`).join("")
+    : "<tr><td class='muted'>No problems right now 👍</td></tr>";
+
+  // 4) emergency banner
+  const em = cams.filter(c => c.emergency);
+  const card = document.getElementById("emergencyCard");
+  card.style.display = em.length ? "block" : "none";
+  card.className = "card alert-emergency";
+  card.innerHTML = em.length ? `<h2>🚑 Emergency vehicle detected</h2>` +
+    em.map(c => `<div>${c.name}: priority green active ${viewBtn(c.id, true)}</div>`).join("") : "";
+
+  if (openCamId) updateCamInfo();
+}
+
+async function refreshAlerts() {
+  const res = await fetch("/api/alerts?limit=30");
+  if (!res.ok) return;
+  alertsCache = await res.json();
+  document.getElementById("alerts").innerHTML = alertsCache.length
+    ? "<tr><th>Time</th><th>Camera</th><th>Type</th><th>Duration</th><th>Cause</th><th>Snapshot</th><th></th></tr>" +
+      alertsCache.map(a => `<tr><td>${new Date(a.ts * 1000).toLocaleString()}</td><td>${a.camera_id}</td>
+        <td>${a.type === "RESOLVED" ? "✅ resolved" : a.type === "REMINDER" ? "⏰ reminder" : badge(a.status)}</td>
+        <td>${fmtDuration(a.duration_s)}</td><td>${a.cause || "-"}</td>
+        <td>${a.snapshot ? `<a href="/snapshots/${a.snapshot}" target="_blank">
+             <img class="thumb" src="/snapshots/${a.snapshot}" alt="snapshot"></a>` : ""}</td>
+        <td>${a.type !== "RESOLVED" ? viewBtn(a.camera_id, true) : ""}</td></tr>`).join("")
+    : "<tr><td class='muted'>No alerts yet</td></tr>";
+
+  // Pop-up notice for alerts that arrived since the last check
+  const ids = alertsCache.map(a => a.id);
+  if (seenAlerts !== null) {
+    alertsCache.filter(a => !seenAlerts.has(a.id) && a.type !== "RESOLVED").reverse().forEach(toast);
+  }
+  seenAlerts = new Set([...(seenAlerts || []), ...ids]);
+}
+
+async function loadForecast() {
+  const res = await fetch("/api/forecast");
+  const box = document.getElementById("forecast");
+  if (!res.ok) { box.textContent = "Not available"; return; }
+  const f = await res.json();
+  if (!f.available) {
+    box.innerHTML = "Run <code>python tools/train_predictor.py</code> once to enable forecasts.";
+    return;
+  }
+  box.innerHTML = f.plan.length
+    ? `<div>${f.date}</div><table><tr><th>Hour</th><th>Road</th><th>Chance of RED</th></tr>` +
+      f.plan.map(p => `<tr><td>${String(p.hour).padStart(2, "0")}:00</td><td>${p.name}</td>
+        <td>${Math.round(p.p_red * 100)}%</td></tr>`).join("") + "</table>"
+    : "No jams expected tomorrow.";
+}
+
+(async () => {
+  await Promise.all([refresh(), refreshAlerts()]);
+  loadForecast();
+  // Link from a Telegram alert:  /officer?camera=CAM02  -> open that camera straight away
+  const wanted = new URLSearchParams(location.search).get("camera");
+  if (wanted) openCamera(wanted);
+})();
+setInterval(refresh, 3000);        // live: update every 3 seconds
+setInterval(refreshAlerts, 5000);
+</script>
+{% endblock %}

@@ -1,0 +1,3 @@
+Loading YOLO model yolov8n.pt ...
+[live] officer live view on http://127.0.0.1:8081/stream.mjpg (only while watched)
+Watching University St - North (CAM01). Press Ctrl+C to stop.

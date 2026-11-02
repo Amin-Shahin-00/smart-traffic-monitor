@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% block title %}Road Status for Drivers{% endblock %}
+{% block content %}
+<div class="grid">
+  <div class="card">
+    <h2>Roads right now</h2>
+    <div class="legend muted">
+      <span>━ <b style="color:#1f9d55">Free</b></span>
+      <span>━ <b style="color:#e0a800">Slow</b></span>
+      <span>━ <b style="color:#d93025">Jammed</b></span>
+      <span>┅ <b style="color:#1a73e8">Suggested route</b></span>
+    </div>
+    <div id="map" class="map"></div>
+  </div>
+  <div>
+    <div class="card">
+      <h2>Plan your trip</h2>
+      <label>From
+        <select id="from">{% for k, n in nodes.items() %}<option value="{{k}}">{{n.name}}</option>{% endfor %}</select>
+      </label>
+      <label>To
+        <select id="to">{% for k, n in nodes.items() %}<option value="{{k}}" {{ 'selected' if k=='C' }}>{{n.name}}</option>{% endfor %}</select>
+      </label>
+      <button onclick="route()">Find best route</button>
+      <div id="routeResult"></div>
+    </div>
+    <div class="card">
+      <h2>Road list</h2>
+      <table id="roads"></table>
+      <p class="muted">Only traffic numbers are shown. No video or personal data is published.</p>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+const map = makeMap("map");
+// Layers only exist when the map library loaded
+const roadLayer = map ? L.layerGroup().addTo(map) : null;
+const routeLayer = map ? L.layerGroup().addTo(map) : null;
+const LABEL = {GREEN: "Free", YELLOW: "Slow", RED: "Jammed", OFFLINE: "No data"};
+
+async function refresh() {
+  // Draw every road segment in its current color
+  if (map) {
+    const net = await (await fetch("/api/network")).json();
+    roadLayer.clearLayers();
+    net.edges.forEach(e => L.polyline(e.coords, {color: color(e.status), weight: 7, opacity: .85})
+      .bindTooltip(`${net.nodes[e.from].name} – ${net.nodes[e.to].name}: ${LABEL[e.status] || "No data"}`)
+      .addTo(roadLayer));
+    Object.values(net.nodes).forEach(n => L.circleMarker([n.lat, n.lon], {radius: 5, color: "#333"})
+      .bindTooltip(n.name).addTo(roadLayer));
+  }
+
+  const cams = await (await fetch("/api/cameras?public=1")).json();
+  document.getElementById("roads").innerHTML = "<tr><th>Road</th><th>Status</th><th>Speed</th></tr>" +
+    cams.map(c => `<tr><td>${c.name}</td><td>${badge(c.status)}</td>
+      <td>${c.avg_speed == null ? "-" : c.avg_speed.toFixed(0) + " km/h"}</td></tr>`).join("");
+}
+
+async function route() {
+  const from = document.getElementById("from").value, to = document.getElementById("to").value;
+  const box = document.getElementById("routeResult");
+  if (from === to) { box.innerHTML = "<p class='muted'>Choose two different places.</p>"; return; }
+  const r = await (await fetch(`/api/route?from=${from}&to=${to}`)).json();
+  if (r.error) { box.textContent = r.error; return; }
+  if (map) {
+    routeLayer.clearLayers();
+    L.polyline(r.suggested.coords, {color: "#1a73e8", weight: 4, dashArray: "8 8"}).addTo(routeLayer);
+    map.fitBounds(L.latLngBounds(r.suggested.coords).pad(0.3));
+  }
+  box.innerHTML = `<div class="route-box">
+    <b>Best route now:</b> ${r.suggested.names.join(" → ")}<br>
+    ${r.suggested.km} km · about ${r.suggested.minutes} min
+    ${r.is_alternative
+      ? `<br><br>⚠️ The usual route (${r.usual.names.join(" → ")}) has traffic.
+         This alternative saves about <b>${r.minutes_saved} min</b>.`
+      : `<br><span class="muted">The usual route is the fastest right now.</span>`}
+  </div>`;
+}
+
+refresh();
+setInterval(refresh, 5000);
+</script>
+{% endblock %}

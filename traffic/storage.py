@@ -1,0 +1,117 @@
+"""Database: stores NUMBERS only (never video).
+
+We use SQLite - a database that is just one file (data/traffic.db).
+No server to install, works on a Raspberry Pi.
+
+Tables:
+  readings      - one row every few seconds per camera (count, speed, occupancy, status)
+  camera_state  - the latest status of every camera (what the live map shows)
+  alerts        - every alert sent to officers, with its cause and duration
+"""
+import os
+import sqlite3
+import time
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS readings (
+    camera_id TEXT, ts REAL, status TEXT, vehicles INTEGER, avg_speed REAL,
+    occupancy REAL, flow_per_min REAL, condition TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_readings ON readings(camera_id, ts);
+
+CREATE TABLE IF NOT EXISTS camera_state (
+    camera_id TEXT PRIMARY KEY, ts REAL, status TEXT, vehicles INTEGER, avg_speed REAL,
+    occupancy REAL, problem_since REAL, cause TEXT, emergency INTEGER DEFAULT 0,
+    condition TEXT, light_mode TEXT
+);
+
+CREATE TABLE IF NOT EXISTS alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    camera_id TEXT, type TEXT, ts REAL, status TEXT, duration_s REAL,
+    cause TEXT, cause_confidence REAL, message TEXT, snapshot TEXT,
+    sent_ok INTEGER, resolved_ts REAL
+);
+"""
+
+
+def connect(db_path):
+    Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path, timeout=10)
+    conn.row_factory = sqlite3.Row      # rows behave like dictionaries
+    conn.executescript(SCHEMA)
+    # Columns added in later versions (older database files don't have them yet)
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(camera_state)")}
+    if "stream_url" not in columns:
+        conn.execute("ALTER TABLE camera_state ADD COLUMN stream_url TEXT")
+    return conn
+
+
+def save_reading(db_path, r):
+    """r = dict with camera_id, ts, status, vehicles, avg_speed, occupancy, ..."""
+    with connect(db_path) as c:
+        c.execute("INSERT INTO readings VALUES (?,?,?,?,?,?,?,?)",
+                  (r["camera_id"], r["ts"], r["status"], r.get("vehicles", 0), r.get("avg_speed"),
+                   r.get("occupancy", 0), r.get("flow_per_min", 0), r.get("condition", "day")))
+        c.execute("""INSERT OR REPLACE INTO camera_state
+                     (camera_id, ts, status, vehicles, avg_speed, occupancy, problem_since,
+                      cause, emergency, condition, light_mode, stream_url)
+                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                  (r["camera_id"], r["ts"], r["status"], r.get("vehicles", 0), r.get("avg_speed"),
+                   r.get("occupancy", 0), r.get("problem_since"), r.get("cause"),
+                   int(bool(r.get("emergency"))), r.get("condition", "day"), r.get("light_mode"),
+                   r.get("stream_url")))
+
+
+def save_readings_bulk(db_path, rows):
+    """Fast insert for generated history (used by the simulator)."""
+    with connect(db_path) as c:
+        c.executemany("INSERT INTO readings VALUES (?,?,?,?,?,?,?,?)",
+                      [(r["camera_id"], r["ts"], r["status"], r["vehicles"], r["avg_speed"],
+                        r["occupancy"], r["flow_per_min"], r.get("condition", "day")) for r in rows])
+
+
+def save_alert(db_path, a):
+    with connect(db_path) as c:
+        if a["type"] == "RESOLVED":
+            # Close the camera's last open alert
+            c.execute("""UPDATE alerts SET resolved_ts=? WHERE id=(
+                           SELECT id FROM alerts WHERE camera_id=? AND type='ALERT'
+                           AND resolved_ts IS NULL ORDER BY ts DESC LIMIT 1)""",
+                      (a["ts"], a["camera_id"]))
+        c.execute("""INSERT INTO alerts (camera_id, type, ts, status, duration_s, cause,
+                     cause_confidence, message, snapshot, sent_ok) VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                  (a["camera_id"], a["type"], a["ts"], a.get("status"), a.get("duration_s"),
+                   a.get("cause"), a.get("cause_confidence"), a.get("message"),
+                   a.get("snapshot"), int(bool(a.get("sent_ok")))))
+
+
+def latest_states(db_path):
+    with connect(db_path) as c:
+        return [dict(r) for r in c.execute("SELECT * FROM camera_state")]
+
+
+def recent_alerts(db_path, limit=50):
+    with connect(db_path) as c:
+        return [dict(r) for r in c.execute(
+            "SELECT * FROM alerts ORDER BY ts DESC LIMIT ?", (limit,))]
+
+
+def readings_since(db_path, since_ts):
+    with connect(db_path) as c:
+        return [dict(r) for r in c.execute(
+            "SELECT * FROM readings WHERE ts >= ? ORDER BY ts", (since_ts,))]
+
+
+def purge_old_snapshots(snapshot_dir, retention_hours):
+    """Privacy: delete alert snapshots older than the retention time."""
+    if not os.path.isdir(snapshot_dir):
+        return 0
+    limit = time.time() - retention_hours * 3600
+    removed = 0
+    for name in os.listdir(snapshot_dir):
+        path = os.path.join(snapshot_dir, name)
+        if os.path.isfile(path) and os.path.getmtime(path) < limit:
+            os.remove(path)
+            removed += 1
+    return removed

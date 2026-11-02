@@ -1,0 +1,7 @@
+minute,true_vehicles_crossed,true_status,true_jam
+0,,GREEN,0
+1,,GREEN,0
+2,,YELLOW,0
+3,,RED,1
+4,,RED,1
+5,,YELLOW,0

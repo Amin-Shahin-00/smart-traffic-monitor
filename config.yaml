@@ -1,0 +1,176 @@
+# =====================================================================
+#  SMART TRAFFIC MONITOR - CONFIGURATION FILE
+#  Change the numbers here to tune the system. No code changes needed.
+# =====================================================================
+
+# ---------------------------------------------------------------------
+# 1) DETECTION (YOLO)
+# ---------------------------------------------------------------------
+detection:
+  model: "yolov8n.pt"          # "n" = nano: smallest and fastest, good for Raspberry Pi / Jetson
+  confidence: 0.35             # ignore detections less sure than 35%
+  bad_condition_confidence: 0.25  # at night / fog we accept slightly less sure detections
+  image_size: 640              # frame is resized to this before YOLO (smaller = faster)
+  max_input_width: 1280        # bigger videos (e.g. 4K) are shrunk first - much faster, same accuracy
+  process_every_n_frames: 2    # analyze every 2nd frame to save CPU (speed is still correct)
+  # COCO class IDs that YOLO already knows:  2=car, 3=motorcycle, 5=bus, 7=truck
+  vehicle_classes: {2: "car", 3: "motorcycle", 5: "bus", 7: "truck"}
+  person_class: 0              # used for privacy blurring and accident evidence
+
+# ---------------------------------------------------------------------
+# 2) SPEED CALIBRATION
+#    Pixels are not meters. We tell the program where 4 points on the
+#    road are in real life (measure lane markings with a tape or Google
+#    Maps). The program then converts pixel movement into meters.
+# ---------------------------------------------------------------------
+calibration:
+  # 4 corners of a road rectangle in the IMAGE (pixels): top-left, top-right, bottom-right, bottom-left
+  image_points: [[480, 300], [800, 300], [1180, 700], [100, 700]]
+  # The SAME 4 corners in REAL LIFE (meters): road width x road length
+  world_points: [[0, 0], [10.5, 0], [10.5, 30], [0, 30]]
+  # If you skip the 4 points, this simple fallback is used instead:
+  meters_per_pixel: 0.05
+  max_speed_kmh: 150           # faster than this = measurement glitch, ignored
+
+# ---------------------------------------------------------------------
+# 3) CONGESTION THRESHOLDS  (Green / Yellow / Red)
+# ---------------------------------------------------------------------
+congestion:
+  # Polygon covering ONLY the road surface (pixels). Occupancy is measured inside it.
+  road_polygon: [[480, 300], [800, 300], [1180, 700], [100, 700]]
+  # A virtual line across the road. A vehicle is COUNTED when it crosses it.
+  # (Put it near the stop line if the camera is at a traffic light.)
+  count_line: [[150, 600], [1130, 600]]
+  green_max_occupancy: 30      # below 30% of road covered  -> Green
+  yellow_max_occupancy: 60     # 30% - 60%                   -> Yellow ;  above 60% -> Red
+  red_speed_kmh: 10            # average speed below 10 km/h -> Red (if enough vehicles)
+  yellow_speed_kmh: 25         # average speed below 25 km/h -> at least Yellow
+  min_vehicles_for_speed_rule: 3   # an almost empty road is never "Red" just because one car is slow
+  smoothing_seconds: 20        # average over the last 20 s so the color doesn't flicker
+  trend_seconds: 120           # look at the last 2 minutes to decide if traffic is "rising"
+
+# ---------------------------------------------------------------------
+# 4) SMART ALERT TIMER
+#    TIP: at a traffic light, cars stop on every red phase - that is normal.
+#    Set the alert time LONGER than 2 full light cycles to avoid false alarms.
+# ---------------------------------------------------------------------
+alerts:
+  red_minutes: 3               # alert if Red continuously for 3 minutes
+  yellow_rising_minutes: 5     # alert if Yellow AND getting worse for 5 minutes
+  grace_seconds: 30            # a short green moment (< 30 s) does NOT reset the timer
+  cooldown_minutes: 10         # don't send the same alert again for 10 minutes
+  send_resolved_message: true  # tell the officer when the road is clear again
+  resolved_after_seconds: 60   # road must be Green for 60 s to count as "resolved"
+
+telegram:
+  # NEVER write your real token here. Put it in a file called .env (see README):
+  #   TELEGRAM_BOT_TOKEN=123456:ABC...
+  #   TELEGRAM_CHAT_ID=987654321
+  enabled: true
+  timeout_seconds: 10
+
+# ---------------------------------------------------------------------
+# 5) CAUSE DETECTION
+# ---------------------------------------------------------------------
+causes:
+  stopped_speed_kmh: 3         # a vehicle slower than this counts as "stopped"
+  stopped_seconds: 60          # stopped for 60 s while others still pass -> stopped/broken vehicle
+  accident_overlap_iou: 0.05   # two stopped vehicles touching/overlapping -> possible accident
+  sudden_stop_drop_kmh: 25     # speed fell by 25+ km/h in under 3 s before stopping -> crash-like
+  signal_cycle_seconds: 90     # length of one full traffic-light cycle at this camera
+  no_flow_cycles: 2            # queue exists but NO car crossed the line for 2 cycles -> light stuck
+  heavy_flow_per_min: 25       # many vehicles still crossing per minute -> plain heavy volume
+
+# ---------------------------------------------------------------------
+# 6) EMERGENCY VEHICLES
+# ---------------------------------------------------------------------
+emergency:
+  enabled: true
+  custom_model: ""             # path to a YOLO model trained on ambulance/fire_truck (optional)
+  custom_classes: ["ambulance", "fire_truck"]
+  flash_check_seconds: 2.0     # look for flashing red/blue lights over 2 seconds
+  flash_min_toggles: 3         # lights must switch on/off at least 3 times
+  require_red_and_blue: true   # light bars have both colors; stops brake lights / turn signals from triggering it
+  priority_hold_seconds: 30    # keep the route green this long after detection
+
+# ---------------------------------------------------------------------
+# 7) PRIVACY
+# ---------------------------------------------------------------------
+privacy:
+  blur_faces: true
+  blur_plates: true
+  save_video: false            # the system never records video
+  snapshot_retention_hours: 24 # alert snapshots (already blurred) are deleted after 24 h
+  snapshot_max_width: 640      # snapshots are shrunk so plates/faces can't be read even if YOLO missed a vehicle
+  live_max_width: 960          # officer live view: blurred, never recorded, only streamed while someone watches
+
+# ---------------------------------------------------------------------
+# 8) NIGHT / BAD WEATHER
+# ---------------------------------------------------------------------
+conditions:
+  night_brightness: 60         # average pixel brightness below 60 (0-255) = night
+  fog_haze: 75                 # "dark channel" haze level above 75 = fog / haze / heavy rain
+                               # (measured: 90-98 in our fog clip, 44-48 in clear air)
+  fog_contrast: 35             # at night: contrast below 35 also counts as fog
+  enhance: true                # brighten and sharpen dark or foggy frames before detection
+
+# ---------------------------------------------------------------------
+# 9) TRAFFIC LIGHT CONTROLLER (+ failure plan)
+# ---------------------------------------------------------------------
+traffic_light:
+  fixed_green_seconds: {NS: 40, EW: 40}   # normal fixed timing (used as safe fallback)
+  min_green: 15
+  max_green: 70
+  cycle_seconds: 90
+  yellow_seconds: 3
+  all_red_seconds: 2
+  data_timeout_seconds: 15     # no camera data for 15 s -> fall back to fixed timing
+
+# ---------------------------------------------------------------------
+# 10) SERVER / STORAGE
+# ---------------------------------------------------------------------
+server:
+  host: "127.0.0.1"
+  port: 5000
+  url: "http://127.0.0.1:5000"  # edge devices send their numbers here
+  # Address officers' PHONES use for the "Live view" link in Telegram alerts.
+  # 127.0.0.1 only works on this computer - use this PC's Wi-Fi IP (e.g. http://192.168.1.20:5000)
+  # and set host: "0.0.0.0" above, so phones on the same network can open it.
+  public_url: "http://127.0.0.1:5000"
+  report_every_seconds: 5
+database: "data/traffic.db"
+snapshot_dir: "data/snapshots"
+
+# ---------------------------------------------------------------------
+# 11) CAMERAS  (location shown on the map and in the alert)
+#     Demo coordinates in Amman. Replace with your real camera spots.
+# ---------------------------------------------------------------------
+cameras:
+  - {id: CAM01, name: "University St - North",       lat: 32.0225, lon: 35.8760, direction: NS}
+  - {id: CAM02, name: "University St - South",       lat: 32.0105, lon: 35.8722, direction: NS}
+  - {id: CAM03, name: "Queen Rania St",              lat: 32.0160, lon: 35.8650, direction: EW}
+  - {id: CAM04, name: "Al-Shaheed St",               lat: 32.0170, lon: 35.8850, direction: EW}
+  - {id: CAM05, name: "Yajouz Rd",                   lat: 32.0290, lon: 35.8830, direction: NS}
+  - {id: CAM06, name: "Sports City Circle",          lat: 32.0060, lon: 35.8800, direction: EW}
+
+# ---------------------------------------------------------------------
+# 12) ROAD NETWORK for the public route suggestions
+#     Each road segment connects two points and is watched by one camera.
+# ---------------------------------------------------------------------
+road_network:
+  nodes:
+    A: {name: "University Gate",     lat: 32.0230, lon: 35.8740}
+    B: {name: "Jubaiha Junction",    lat: 32.0165, lon: 35.8745}
+    C: {name: "Sports City",         lat: 32.0060, lon: 35.8790}
+    D: {name: "Queen Rania West",    lat: 32.0160, lon: 35.8600}
+    E: {name: "Shaheed East",        lat: 32.0175, lon: 35.8900}
+    F: {name: "Yajouz",              lat: 32.0300, lon: 35.8850}
+  edges:
+    - {from: A, to: B, km: 0.8, camera: CAM01}
+    - {from: B, to: C, km: 1.2, camera: CAM02}
+    - {from: B, to: D, km: 1.4, camera: CAM03}
+    - {from: B, to: E, km: 1.5, camera: CAM04}
+    - {from: A, to: F, km: 1.3, camera: CAM05}
+    - {from: F, to: E, km: 1.6, camera: CAM05}
+    - {from: E, to: C, km: 1.8, camera: CAM06}
+    - {from: D, to: C, km: 2.2, camera: CAM06}

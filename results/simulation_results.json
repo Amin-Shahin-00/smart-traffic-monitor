@@ -1,0 +1,16 @@
+{
+  "runs": 20,
+  "scenario": "built-in rush-hour stress scenario",
+  "fixed_avg_delay_s": 41.2,
+  "adaptive_avg_delay_s": 19.1,
+  "delay_reduction_pct": 53.6,
+  "fixed_total_wait_hours": 18.3,
+  "adaptive_total_wait_hours": 8.5,
+  "vehicles_per_hour": 1591,
+  "fixed_max_queue": 94,
+  "adaptive_max_queue": 30,
+  "emergency_wait_fixed_s": 16.7,
+  "emergency_wait_priority_s": 3.9,
+  "failure_test_fixed_seconds": 285,
+  "failure_test_note": "camera data cut from minute 45 to 50; controller must use FIXED timing"
+}

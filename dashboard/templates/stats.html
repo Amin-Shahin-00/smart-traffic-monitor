@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}Traffic Statistics{% endblock %}
+{% block content %}
+<div class="card">
+  <button onclick="load('day')" id="bday">Daily report (last 24 h)</button>
+  <button onclick="load('week')" id="bweek">Weekly report (last 7 days)</button>
+  <span id="info" class="muted"></span>
+</div>
+<div class="grid3">
+  <div class="card"><div class="muted">Alerts sent</div><div class="kpi" id="kAlerts">-</div></div>
+  <div class="card"><div class="muted">Peak hours</div><div class="kpi" id="kPeak">-</div></div>
+  <div class="card"><div class="muted">Avg. time to clear a jam</div><div class="kpi" id="kClear">-</div></div>
+</div>
+<div class="grid">
+  <div class="card"><h2>Average road occupancy by hour</h2><canvas id="hourChart" height="130"></canvas></div>
+  <div class="card"><h2>Worst roads (minutes in RED)</h2><div class="table-wrap"><table id="worst"></table></div></div>
+</div>
+<div class="grid">
+  <div class="card" id="heatCard" style="display:none"><h2>Weekly pattern (day × hour)</h2>
+    <div class="table-wrap"><table class="heat" id="heat"></table></div>
+    <p class="muted">Darker red = more congestion. Use this to plan officer shifts.</p></div>
+  <div class="card"><h2>Alert causes</h2><canvas id="causeChart" height="130"></canvas></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+let hourChart, causeChart;
+
+function heatColor(level) {           // 0 = green ... 2 = red
+  if (level < 0.5) return "#1f9d55";
+  if (level < 1.0) return "#8fbf3f";
+  if (level < 1.4) return "#e0a800";
+  if (level < 1.7) return "#e8710a";
+  return "#d93025";
+}
+
+async function load(period) {
+  const s = await (await fetch("/api/stats?period=" + period)).json();
+  if (s.empty) { document.getElementById("info").textContent = "No data yet - run a camera or the simulator."; return; }
+  document.getElementById("info").textContent = `${s.readings} readings analysed`;
+  document.getElementById("kAlerts").textContent = s.alerts.count;
+  document.getElementById("kPeak").textContent = s.peak_hours.map(h => String(h).padStart(2, "0") + ":00").join(", ");
+  document.getElementById("kClear").textContent = s.alerts.avg_minutes_to_clear == null ? "-" : s.alerts.avg_minutes_to_clear + " min";
+
+  hourChart?.destroy();
+  if (window.Chart) hourChart = new Chart(document.getElementById("hourChart"), {
+    type: "bar",
+    data: {labels: s.hourly.map(h => h.hour + ":00"),
+           datasets: [{label: "Occupancy %", data: s.hourly.map(h => h.occupancy),
+                       backgroundColor: s.hourly.map(h => heatColor(h.level))}]},
+    options: {plugins: {legend: {display: false}}, scales: {y: {beginAtZero: true, max: 100}}}
+  });
+
+  document.getElementById("worst").innerHTML =
+    "<tr><th>#</th><th>Road</th><th>Red min</th><th>Yellow min</th><th>Avg speed</th></tr>" +
+    s.worst_roads.map((w, i) => `<tr><td>${i + 1}</td><td>${w.name}</td><td><b>${w.red_minutes}</b></td>
+      <td>${w.yellow_minutes}</td><td>${w.avg_speed} km/h</td></tr>`).join("");
+
+  const heatCard = document.getElementById("heatCard");
+  heatCard.style.display = s.heatmap ? "block" : "none";
+  if (s.heatmap) {
+    const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    let html = "<tr><th></th>" + [...Array(24).keys()].map(h => `<th>${h}</th>`).join("") + "</tr>";
+    days.forEach((d, wd) => {
+      html += `<tr><th>${d}</th>` + [...Array(24).keys()].map(h => {
+        const cell = s.heatmap.find(x => x.weekday === wd && x.hour === h);
+        return cell ? `<td style="background:${heatColor(cell.level)}" title="${cell.level}">&nbsp;</td>` : "<td></td>";
+      }).join("") + "</tr>";
+    });
+    document.getElementById("heat").innerHTML = html;
+  }
+
+  causeChart?.destroy();
+  const causes = s.alerts.by_cause;
+  if (window.Chart) causeChart = new Chart(document.getElementById("causeChart"), {
+    type: "bar",
+    data: {labels: Object.keys(causes), datasets: [{label: "Alerts", data: Object.values(causes), backgroundColor: "#5b7db8"}]},
+    options: {indexAxis: "y", plugins: {legend: {display: false}}, scales: {x: {beginAtZero: true, ticks: {precision: 0}}}}
+  });
+}
+load("day");
+</script>
+{% endblock %}

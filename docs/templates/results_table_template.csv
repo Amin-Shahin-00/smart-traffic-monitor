@@ -1,0 +1,8 @@
+clip,time_of_day,weather,camera_type,minutes,true_vehicles,system_vehicles,count_accuracy_pct,count_mae_per_min,status_accuracy_pct,alerts,false_alarms,false_alarm_rate_pct,true_jams,missed_jams,avg_alert_delay_s,avg_processing_fps,device,notes
+morning1,morning,clear,day,,,,,,,,,,,,,,laptop,
+noon1,noon,clear,day,,,,,,,,,,,,,,laptop,
+evening1,evening,clear,day,,,,,,,,,,,,,,laptop,
+night1,night,clear,IR,,,,,,,,,,,,,,laptop,
+rain1,noon,rain,day,,,,,,,,,,,,,,laptop,
+fog1,morning,fog,day,,,,,,,,,,,,,,laptop,
+morning1,morning,clear,day,,,,,,,,,,,,,,raspberry-pi-5,

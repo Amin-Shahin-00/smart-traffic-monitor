@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Smart Traffic Monitor{% endblock %}</title>
+  <link rel="stylesheet" href="{{ lib('leaflet.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script src="{{ lib('leaflet.js') }}"></script>
+  <script src="{{ lib('chart.umd.min.js') }}"></script>
+</head>
+<body>
+  <header>
+    <div class="brand"><span class="dot g"></span><span class="dot y"></span><span class="dot r"></span>
+      Smart Traffic Monitor</div>
+    <nav>
+      <a href="/officer" class="{{ 'active' if page=='officer' }}">Officer</a>
+      <a href="/public" class="{{ 'active' if page=='public' }}">Drivers</a>
+      <a href="/stats" class="{{ 'active' if page=='stats' }}">Statistics</a>
+    </nav>
+  </header>
+  <main>{% block content %}{% endblock %}</main>
+  <script>
+    // Shared helpers used by all pages
+    const COLORS = {GREEN: "#1f9d55", YELLOW: "#e0a800", RED: "#d93025", OFFLINE: "#8a8f98"};
+    function color(status) { return COLORS[status] || COLORS.OFFLINE; }
+    function fmtDuration(s) {
+      if (s == null) return "-";
+      s = Math.round(s);
+      if (s < 60) return s + " s";
+      const m = Math.floor(s / 60);
+      if (m < 60) return m + " min " + (s % 60) + " s";
+      return Math.floor(m / 60) + " h " + (m % 60) + " min";
+    }
+    function badge(status) {
+      return `<span class="badge" style="background:${color(status)}">${status || "OFFLINE"}</span>`;
+    }
+    function makeMap(id) {
+      // If the map library could not load (no internet), show a note but keep the rest of the page working
+      if (!window.L) {
+        document.getElementById(id).innerHTML = "<p class='muted' style='padding:20px'>Map library not loaded " +
+          "(no internet). Run <code>python tools/download_web_libs.py</code> once to work offline.</p>";
+        return null;
+      }
+      const map = L.map(id).setView([32.016, 35.876], 14);
+      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+        {maxZoom: 19, attribution: "&copy; OpenStreetMap"}).addTo(map);
+      return map;
+    }
+  </script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

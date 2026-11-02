@@ -1,0 +1,66 @@
+/* Simple, readable dashboard style */
+:root {
+  --bg: #f4f6f9; --card: #ffffff; --text: #1d2330; --muted: #667085; --line: #e3e7ee;
+  --accent: #1a73e8;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font-family: "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--text); }
+header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+         padding: 12px 20px; background: #1d2330; color: #fff; }
+.brand { font-weight: 600; font-size: 18px; display: flex; align-items: center; gap: 6px; }
+.dot { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
+.dot.g { background: #1f9d55; } .dot.y { background: #e0a800; } .dot.r { background: #d93025; }
+nav a { color: #c9d1e0; text-decoration: none; margin-left: 16px; padding: 6px 10px; border-radius: 6px; }
+nav a.active, nav a:hover { background: #343c4f; color: #fff; }
+main { padding: 16px; max-width: 1400px; margin: 0 auto; }
+.grid { display: grid; grid-template-columns: 1.4fr 1fr; gap: 16px; }
+.grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+@media (max-width: 900px) { .grid, .grid3 { grid-template-columns: 1fr; } }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px;
+        margin-bottom: 16px; min-width: 0; }
+.card h2 { font-size: 16px; margin: 0 0 10px; }
+.map { height: 460px; border-radius: 8px; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th, td { text-align: left; padding: 7px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; }
+.table-wrap { overflow-x: auto; }
+.badge { color: #fff; padding: 2px 8px; border-radius: 10px; font-size: 12px; font-weight: 600; }
+.muted { color: var(--muted); font-size: 13px; }
+.kpi { font-size: 28px; font-weight: 700; }
+.thumb { width: 90px; border-radius: 4px; cursor: pointer; }
+.alert-emergency { background: #fde8f3; border-color: #e83e8c; }
+select, button { font: inherit; padding: 7px 10px; border-radius: 6px; border: 1px solid var(--line); }
+button { background: var(--accent); color: #fff; border: none; cursor: pointer; }
+.legend span { margin-right: 12px; font-size: 13px; }
+.heat td { text-align: center; font-size: 11px; padding: 4px 2px; color: #fff; }
+.route-box { padding: 10px; border-radius: 8px; background: #eef4ff; margin-top: 10px; }
+
+/* ---- live camera view ---- */
+.btn-view { background: #1d2330; color: #fff; border: none; border-radius: 6px; padding: 6px 10px;
+            cursor: pointer; white-space: nowrap; font-size: 13px; }
+.btn-view:hover { background: #1a73e8; }
+.btn-view.sm, .btn-grey.sm { padding: 3px 8px; font-size: 12px; }
+.btn-grey { background: #e3e7ee; color: #1d2330; border: none; border-radius: 6px; padding: 6px 10px; cursor: pointer; }
+.modal { display: none; position: fixed; inset: 0; background: rgba(10, 14, 22, .72); z-index: 2000;
+         align-items: center; justify-content: center; padding: 16px; }
+.modal.open { display: flex; }
+.modal-box { background: var(--card); border-radius: 12px; width: min(1000px, 100%); max-height: 100%;
+             overflow: auto; padding: 14px 16px; }
+.modal-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 10px; }
+.modal-title { font-size: 18px; font-weight: 600; }
+.modal-foot { margin-top: 10px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.video-wrap { position: relative; background: #000; border-radius: 8px; min-height: 240px;
+              display: flex; align-items: center; justify-content: center; }
+.video-wrap img#camVideo { width: 100%; border-radius: 8px; display: block; }
+.no-video { color: #dfe3ea; padding: 24px; text-align: center; display: none; }
+.live-badge { position: absolute; top: 10px; left: 10px; background: #d93025; color: #fff; font-size: 12px;
+              font-weight: 700; padding: 3px 8px; border-radius: 4px; animation: blink 1.4s infinite; }
+@keyframes blink { 50% { opacity: .45; } }
+
+/* ---- pop-up notices ---- */
+#toasts { position: fixed; top: 64px; right: 16px; z-index: 1500; display: flex; flex-direction: column; gap: 10px;
+          width: min(360px, calc(100% - 32px)); }
+.toast { background: var(--card); border-left: 6px solid #e0a800; border-radius: 8px; padding: 10px 12px;
+         box-shadow: 0 6px 24px rgba(0,0,0,.18); font-size: 14px; }
+.toast.red { border-left-color: #d93025; }
+.toast-actions { margin-top: 8px; display: flex; gap: 8px; }
