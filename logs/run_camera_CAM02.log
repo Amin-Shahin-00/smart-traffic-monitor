@@ -1,4 +1,0 @@
-Video is 3840 px wide -> processing at 1280 px
-Loading YOLO model yolov8n.pt ...
-[live] officer live view on http://127.0.0.1:8082/stream.mjpg (only while watched)
-Watching University St - South (CAM02). Press Ctrl+C to stop.

@@ -11,6 +11,10 @@
   <div class="card"><div class="muted">Peak hours</div><div class="kpi" id="kPeak">-</div></div>
   <div class="card"><div class="muted">Avg. time to clear a jam</div><div class="kpi" id="kClear">-</div></div>
 </div>
+<div class="card"><h2>Road safety: risky driving by road</h2>
+  <div class="table-wrap"><table id="safety"></table></div>
+  <p class="muted">Near misses happen much more often than crashes, and in the same places. The roads at the top are
+    where crashes are most likely to happen - good places for patrols, speed checks or a better road design.</p></div>
 <div class="grid">
   <div class="card"><h2>Average road occupancy by hour</h2><canvas id="hourChart" height="130"></canvas></div>
   <div class="card"><h2>Worst roads (minutes in RED)</h2><div class="table-wrap"><table id="worst"></table></div></div>
@@ -50,6 +54,14 @@ async function load(period) {
                        backgroundColor: s.hourly.map(h => heatColor(h.level))}]},
     options: {plugins: {legend: {display: false}}, scales: {y: {beginAtZero: true, max: 100}}}
   });
+
+  const kinds = [["crash", "💥 Crash?"], ["near_miss", "⚠️ Near miss"], ["weaving", "〰️ Weaving"],
+                 ["wrong_way", "⛔ Wrong way"], ["speeding", "🏎 Speeding"], ["harsh_brake", "🛑 Hard brake"]];
+  document.getElementById("safety").innerHTML = s.safety && s.safety.length
+    ? "<tr><th>#</th><th>Road</th>" + kinds.map(k => `<th>${k[1]}</th>`).join("") + "<th>Police alerts</th></tr>" +
+      s.safety.map((r, i) => `<tr><td>${i + 1}</td><td>${r.name}</td>` +
+        kinds.map(k => `<td>${r[k[0]] || 0}</td>`).join("") + `<td><b>${r.police_alerts}</b></td></tr>`).join("")
+    : "<tr><td class='muted'>No risky driving recorded in this period.</td></tr>";
 
   document.getElementById("worst").innerHTML =
     "<tr><th>#</th><th>Road</th><th>Red min</th><th>Yellow min</th><th>Avg speed</th></tr>" +

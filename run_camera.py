@@ -9,6 +9,8 @@ Examples:
 What happens to every frame:
     1. check light/weather  -> enhance if night or fog
     2. YOLO detects + tracks vehicles -> count + speed
+       2b. every vehicle: crash, near miss, weaving, wrong way, speeding,
+           harsh braking -> incident to the police RIGHT AWAY
     3. occupancy + speed -> GREEN / YELLOW / RED
     4. if not green -> guess the cause
     5. look for emergency vehicles -> priority green
@@ -26,17 +28,18 @@ import cv2
 
 from traffic import conditions, privacy
 from traffic.alerts import AlertTimer, TelegramNotifier, build_message
+from traffic.behavior import BehaviorMonitor, vehicle_list
 from traffic.causes import detect_cause
 from traffic.config import camera_info, load_config
-from traffic.congestion import GREEN, RED, YELLOW, CongestionMonitor
+from traffic.congestion import GREEN, CongestionMonitor
 from traffic.detector import VehicleDetector
 from traffic.emergency import EmergencyDetector
+from traffic.incidents import IncidentNotifier
 from traffic.live_stream import LiveStream
+from traffic.overlay import draw_overlay
 from traffic.reporter import Reporter
 from traffic.storage import purge_old_snapshots
 from traffic.traffic_light import TrafficLightController
-
-COLORS = {GREEN: (0, 200, 0), YELLOW: (0, 220, 255), RED: (0, 0, 255)}   # OpenCV uses B,G,R
 
 
 def scale_coordinates(cfg, s):
@@ -54,37 +57,6 @@ def scale_coordinates(cfg, s):
 def open_source(source):
     """Open a video file, webcam number, or stream URL."""
     return cv2.VideoCapture(int(source) if source.isdigit() else source)
-
-
-def draw_overlay(img, result, status, values, cause, cfg, mode, emergencies):
-    """Draw boxes, speeds, the road area and a status banner (for --show only)."""
-    import numpy as np
-    cv2.polylines(img, [np.array(cfg["congestion"]["road_polygon"], np.int32)], True, (255, 255, 0), 2)
-    line = cfg["congestion"].get("count_line")
-    if line:
-        cv2.line(img, tuple(line[0]), tuple(line[1]), (255, 0, 255), 2)
-    for v in result["vehicles"]:
-        x1, y1, x2, y2 = (int(c) for c in v.bbox)
-        col = (0, 0, 255) if v.stopped_since is not None else (0, 255, 0)
-        cv2.rectangle(img, (x1, y1), (x2, y2), col, 2)
-        spd = "-" if v.speed_kmh is None else f"{v.speed_kmh:.0f}km/h"
-        cv2.putText(img, f"#{v.track_id} {v.cls_name} {spd}", (x1, y1 - 5),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 1)
-    for e in emergencies:
-        x1, y1, x2, y2 = (int(c) for c in e["bbox"])
-        cv2.rectangle(img, (x1, y1), (x2, y2), (255, 0, 255), 3)
-        cv2.putText(img, "EMERGENCY", (x1, y2 + 18), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 0, 255), 2)
-
-    cv2.rectangle(img, (0, 0), (img.shape[1], 70), (30, 30, 30), -1)
-    cv2.circle(img, (35, 35), 22, COLORS[status], -1)
-    spd = values["avg_speed"]
-    text = (f"{status}  occ {values['occupancy']:.0f}%  speed {'-' if spd is None else f'{spd:.0f}'} km/h  "
-            f"on road {values['n_vehicles']}  counted {result['total_count']}  light {mode}")
-    cv2.putText(img, text, (70, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
-    if cause and status != GREEN:
-        cv2.putText(img, f"cause: {cause['label']}", (70, 58), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
-                    (200, 200, 255), 1)
-    return img
 
 
 def main():
@@ -152,6 +124,13 @@ def main():
         stream = LiveStream(args.stream_port, args.stream_host).start()
         stream_url = args.stream_url or f"http://127.0.0.1:{args.stream_port}/stream.mjpg"
     dashboard_url = cfg["server"].get("public_url") or cfg["server"]["url"]
+    live_url = f"{dashboard_url}/officer?camera={cam['id']}"
+
+    # Per-vehicle checks: crash, near miss, weaving, wrong way, speeding, harsh braking
+    beh_cfg = cfg.get("behavior", {})
+    behavior = BehaviorMonitor(beh_cfg, cfg["causes"]["stopped_speed_kmh"]) \
+        if beh_cfg.get("enabled", True) else None
+    incident_notifier = IncidentNotifier(cfg, cam, reporter, telegram, live_url=live_url)
 
     log_file, log = None, None
     if args.log_csv:
@@ -215,6 +194,11 @@ def main():
             # 2) detect, track, count, speed
             result = detector.process(work, t, conf)
 
+            # 2b) every vehicle: dangerous driving + crash risk -> incident RIGHT AWAY (no timer)
+            incidents = behavior.update(result["vehicles"], result["persons"], t) if behavior else []
+            for inc in incidents:
+                incident_notifier.handle(inc, frame, result)
+
             # 3) congestion status
             occ = congestion.measure_occupancy(frame, [v.bbox for v in result["vehicles"]])
             status, values = congestion.update(t, occ, result["avg_speed"], result["n_vehicles"])
@@ -253,7 +237,7 @@ def main():
                 safe = privacy.limit_resolution(safe, priv.get("snapshot_max_width", 640))
                 jpg = cv2.imencode(".jpg", safe, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
                 text = build_message(ev, cam, values, cause if ev["type"] != "RESOLVED" else None,
-                                     live_url=f"{dashboard_url}/officer?camera={cam['id']}")
+                                     live_url=live_url)
                 sent = telegram.send(text, None if ev["type"] == "RESOLVED" else jpg,
                                      cam["lat"], cam["lon"])
                 reporter.send("alert", {
@@ -276,6 +260,7 @@ def main():
                 # Live cameras and --realtime demos: use the real clock, so the dashboard
                 # never thinks the camera is offline.
                 now = time.time() if (args.realtime or not is_file) else start_wall + t
+                speeds = [v.speed_kmh for v in result["vehicles"] if v.speed_kmh is not None]
                 reporter.send("reading", {
                     "camera_id": cam["id"], "ts": now,
                     "status": status, "vehicles": values["n_vehicles"],
@@ -284,11 +269,15 @@ def main():
                     "problem_since": now - (t - problem) if problem is not None else None,
                     "cause": cause["label"] if cause else None,
                     "emergency": bool(emergencies), "light_mode": mode,
-                    "stream_url": stream_url})
+                    "stream_url": stream_url,
+                    "tracked": vehicle_list(result["vehicles"], frame, behavior, t),
+                    "max_speed": max(speeds, default=None),
+                    "speed_limit": behavior.cfg["speed_limit_kmh"] if behavior else None})
 
             # one CSV row per second of video (for the testing plan).
             # Events are collected until the next row so none are lost.
             pending_events += [e["type"] for e in events] + (["EMERGENCY"] if emergencies else [])
+            pending_events += [i["kind"].upper() for i in incidents]
             if log and int(t) != last_log:
                 last_log = int(t)
                 c = result["counts"]
@@ -310,7 +299,7 @@ def main():
                 # Always blur BEFORE showing or saving anything
                 view = privacy.anonymize(frame, result["vehicle_boxes"], result["persons"],
                                          priv["blur_faces"], priv["blur_plates"])
-                view = draw_overlay(view, result, status, values, cause, cfg, mode, emergencies)
+                view = draw_overlay(view, result, status, values, cause, cfg, mode, emergencies, behavior, t)
                 if want_preview:
                     last_preview = int(t) // 10
                     os.makedirs(args.preview_dir, exist_ok=True)

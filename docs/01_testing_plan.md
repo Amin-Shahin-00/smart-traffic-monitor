@@ -20,6 +20,13 @@ Every number in the paper's results section should come from this plan.
 | **Processing speed** | Frames analysed per second | from the log (`processing_fps`) | ≥ 5 FPS on the edge device |
 | Privacy check | Readable faces / plates in snapshots | look at every snapshot | 0 readable |
 | Failure response | Time to fall back to fixed timing | stopwatch / log | ≤ 15 s |
+| **Dangerous-driving false alarms** | Police alerts (crash, weaving, wrong way, dangerous speed, close near miss) with nothing dangerous in the picture | look at every incident snapshot; `false / all × 100` | ≤ 10% |
+| Dangerous-driving detection | Real events found (e.g. a **team member's car** doing a slow, safe, pre-planned weave or a speed run on an **empty closed road** with permission; public CCTV accident clips) | `found / real events × 100` | report it |
+| Speeding accuracy | Flagged speeds vs a test car driven at a known speed (GPS) | same as speed error | ≤ 15% |
+
+The per-second log (`--log-csv`) lists each incident in the `event` column (`SPEEDING`, `NEAR_MISS`, `WEAVING`, `CRASH`,
+`WRONG_WAY`, `HARSH_BRAKE`), so they can be compared with a hand-made list of what really happened. **Safety: never
+create real dangerous situations on public roads to test the system.**
 
 ---
 

@@ -63,4 +63,20 @@ button { background: var(--accent); color: #fff; border: none; cursor: pointer; 
 .toast { background: var(--card); border-left: 6px solid #e0a800; border-radius: 8px; padding: 10px 12px;
          box-shadow: 0 6px 24px rgba(0,0,0,.18); font-size: 14px; }
 .toast.red { border-left-color: #d93025; }
+.toast.orange { border-left-color: #e8710a; }
 .toast-actions { margin-top: 8px; display: flex; gap: 8px; }
+.toast-img { width: 100%; max-height: 170px; object-fit: cover; border-radius: 6px; margin-top: 6px; display: block; }
+
+/* ---- dangerous driving / per-vehicle ---- */
+.card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.card-head h2 { margin: 0; }
+.toggle { font-size: 13px; color: var(--muted); white-space: nowrap; }
+.sev, .chip { color: #fff; border-radius: 10px; font-size: 11px; font-weight: 700; white-space: nowrap;
+              display: inline-block; padding: 1px 7px; margin: 1px 3px 1px 0; }
+.sev-high { background: #d93025; }
+.sev-medium { background: #e8710a; }
+.sev-low { background: #8a8f98; }
+.over { color: #d93025; font-weight: 700; }
+tr.flagged td, tr.inc-high td { background: #fff1ef; }
+tr.inc-medium td { background: #fff7ed; }
+.modal-sub { margin: 14px 0 4px; }

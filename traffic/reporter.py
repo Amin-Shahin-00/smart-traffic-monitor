@@ -38,12 +38,14 @@ class Reporter:
         return name
 
     def send(self, kind, payload, snapshot_jpg=None):
-        """kind = 'reading' or 'alert'."""
+        """kind = 'reading', 'alert' or 'incident'."""
         if self.mode == "direct":
             if snapshot_jpg is not None:
                 payload["snapshot"] = self.save_snapshot(payload["camera_id"], snapshot_jpg)
             if kind == "alert":
                 storage.save_alert(self.db, payload)
+            elif kind == "incident":
+                storage.save_incident(self.db, payload)
             else:
                 storage.save_reading(self.db, payload)
             return True

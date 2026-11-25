@@ -7,7 +7,9 @@ Tables:
   readings      - one row every few seconds per camera (count, speed, occupancy, status)
   camera_state  - the latest status of every camera (what the live map shows)
   alerts        - every alert sent to officers, with its cause and duration
+  incidents     - per-vehicle events: crash, near miss, weaving, wrong way, speeding, harsh braking
 """
+import json
 import os
 import sqlite3
 import time
@@ -32,7 +34,18 @@ CREATE TABLE IF NOT EXISTS alerts (
     cause TEXT, cause_confidence REAL, message TEXT, snapshot TEXT,
     sent_ok INTEGER, resolved_ts REAL
 );
+
+CREATE TABLE IF NOT EXISTS incidents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    camera_id TEXT, ts REAL, kind TEXT, severity TEXT, label TEXT, track_ids TEXT,
+    vehicle TEXT, speed_kmh REAL, confidence REAL, details TEXT, message TEXT,
+    snapshot TEXT, sent_ok INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_incidents ON incidents(camera_id, ts);
 """
+
+# Columns added in later versions (older database files don't have them yet)
+NEW_STATE_COLUMNS = {"stream_url": "TEXT", "tracked_json": "TEXT", "max_speed": "REAL", "speed_limit": "REAL"}
 
 
 def connect(db_path):
@@ -40,10 +53,10 @@ def connect(db_path):
     conn = sqlite3.connect(db_path, timeout=10)
     conn.row_factory = sqlite3.Row      # rows behave like dictionaries
     conn.executescript(SCHEMA)
-    # Columns added in later versions (older database files don't have them yet)
     columns = {r[1] for r in conn.execute("PRAGMA table_info(camera_state)")}
-    if "stream_url" not in columns:
-        conn.execute("ALTER TABLE camera_state ADD COLUMN stream_url TEXT")
+    for name, kind in NEW_STATE_COLUMNS.items():
+        if name not in columns:
+            conn.execute(f"ALTER TABLE camera_state ADD COLUMN {name} {kind}")
     return conn
 
 
@@ -53,14 +66,18 @@ def save_reading(db_path, r):
         c.execute("INSERT INTO readings VALUES (?,?,?,?,?,?,?,?)",
                   (r["camera_id"], r["ts"], r["status"], r.get("vehicles", 0), r.get("avg_speed"),
                    r.get("occupancy", 0), r.get("flow_per_min", 0), r.get("condition", "day")))
+        # tracked = every vehicle on the road right now: id, type, color, speed, warnings
+        tracked = r.get("tracked")
         c.execute("""INSERT OR REPLACE INTO camera_state
                      (camera_id, ts, status, vehicles, avg_speed, occupancy, problem_since,
-                      cause, emergency, condition, light_mode, stream_url)
-                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                      cause, emergency, condition, light_mode, stream_url,
+                      tracked_json, max_speed, speed_limit)
+                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                   (r["camera_id"], r["ts"], r["status"], r.get("vehicles", 0), r.get("avg_speed"),
                    r.get("occupancy", 0), r.get("problem_since"), r.get("cause"),
                    int(bool(r.get("emergency"))), r.get("condition", "day"), r.get("light_mode"),
-                   r.get("stream_url")))
+                   r.get("stream_url"), json.dumps(tracked) if tracked is not None else None,
+                   r.get("max_speed"), r.get("speed_limit")))
 
 
 def save_readings_bulk(db_path, rows):
@@ -84,6 +101,23 @@ def save_alert(db_path, a):
                   (a["camera_id"], a["type"], a["ts"], a.get("status"), a.get("duration_s"),
                    a.get("cause"), a.get("cause_confidence"), a.get("message"),
                    a.get("snapshot"), int(bool(a.get("sent_ok")))))
+
+
+def save_incident(db_path, i):
+    with connect(db_path) as c:
+        c.execute("""INSERT INTO incidents (camera_id, ts, kind, severity, label, track_ids, vehicle,
+                     speed_kmh, confidence, details, message, snapshot, sent_ok)
+                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                  (i["camera_id"], i["ts"], i["kind"], i["severity"], i.get("label"), i.get("track_ids"),
+                   i.get("vehicle"), i.get("speed_kmh"), i.get("confidence"), i.get("details"),
+                   i.get("message"), i.get("snapshot"), int(bool(i.get("sent_ok")))))
+
+
+def recent_incidents(db_path, limit=50, since_ts=None):
+    with connect(db_path) as c:
+        return [dict(r) for r in c.execute(
+            "SELECT * FROM incidents WHERE ts >= ? ORDER BY ts DESC LIMIT ?",
+            (since_ts or 0, limit))]
 
 
 def latest_states(db_path):

@@ -57,6 +57,7 @@ def live(cfg, use_telegram, skip=()):
     timers = {c["id"]: AlertTimer(cfg["alerts"]) for c in cams}
     occ = {c["id"]: base_occupancy(datetime.now().hour) for c in cams}
     incident_cam = cams[1]["id"]
+    ambulance_cam = cams[min(3, len(cams) - 1)]["id"]     # works with fewer cameras too (--skip)
     start = time.time()
     print(f"Live simulation running. Incident on {incident_cam} from 20 s to 110 s. Ctrl+C to stop.")
     try:
@@ -98,8 +99,8 @@ def live(cfg, use_telegram, skip=()):
                     "flow_per_min": n * 1.2, "condition": "day",
                     "problem_since": start + problem if problem is not None else None,
                     "cause": cause["label"] if cause else None,
-                    "emergency": cid == cams[3]["id"] and 60 <= t <= 75,   # a short ambulance event
-                    "light_mode": "EMERGENCY" if (cid == cams[3]["id"] and 60 <= t <= 75) else "ADAPTIVE"})
+                    "emergency": cid == ambulance_cam and 60 <= t <= 75,   # a short ambulance event
+                    "light_mode": "EMERGENCY" if (cid == ambulance_cam and 60 <= t <= 75) else "ADAPTIVE"})
             time.sleep(2)
     except KeyboardInterrupt:
         print("stopped")

@@ -7,7 +7,9 @@ It starts:
   2. CAM01 = the real foggy-junction video, analysed live by YOLO, with officer live view
   3. CAM02 = the real Nairobi jam video, analysed live by YOLO, with officer live view
      (fast alerts: a RED alert after 20 s, so you can press "View camera" on it)
-  4. simulated data for the other 4 cameras
+  4. CAM03 = SIMULATED dangerous driving (speeding, weaving, near miss, crash, wrong way),
+     every 150 s, with live view - see tools/simulate_driving.py
+  5. simulated data for the other 3 cameras
 
 Press Ctrl+C in this window to stop everything.
 """
@@ -27,7 +29,8 @@ PROCESSES = [
     ["run_camera.py", "--video", "clips/nairobi_rush.webm", "--camera", "CAM02",
      "--site", "sites/nairobi_rush.yaml", "--loop", "--realtime", "--stream-port", "8082",
      "--fast-alerts"],
-    ["tools/simulate_cameras.py", "--live", "--skip", "CAM01,CAM02"],
+    ["tools/simulate_driving.py", "--camera", "CAM03", "--stream-port", "8083"],
+    ["tools/simulate_cameras.py", "--live", "--skip", "CAM01,CAM02,CAM03"],
 ]
 
 

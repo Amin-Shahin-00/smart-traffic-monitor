@@ -22,24 +22,69 @@ class TrackState:
     bbox: tuple                     # (x1, y1, x2, y2) in pixels
     first_seen: float
     last_seen: float
-    history: deque = field(default_factory=lambda: deque(maxlen=60))        # (t, x_m, y_m)
-    speed_history: deque = field(default_factory=lambda: deque(maxlen=60))  # (t, km/h)
+    # ~12 s of path at 12 fps: long enough to see a car weaving left-right (traffic/behavior.py)
+    history: deque = field(default_factory=lambda: deque(maxlen=150))        # (t, x_m, y_m)
+    speed_history: deque = field(default_factory=lambda: deque(maxlen=150))  # (t, km/h)
+    pixel_trail: deque = field(default_factory=lambda: deque(maxlen=150))    # (x, y) foot point in pixels
+    pre_stop_speeds: list = field(default_factory=list)  # speeds in the 5 s before it last stopped
     speed_kmh: float = None         # smoothed current speed
     stopped_since: float = None     # when it stopped moving (None = moving)
     line_side: int = 0              # which side of the count line it is on
     counted: bool = False
+    # How much we can trust the measurements right now (used by traffic/behavior.py):
+    m_per_px: float = None          # meters per pixel where the vehicle is (far away = coarse)
+    at_edge: bool = False           # box touches the picture border = vehicle partly out of view
+    glitch_at: float = None         # last time its position/speed jumped impossibly (ID swap, occlusion)
 
     def stopped_for(self, now):
         return 0.0 if self.stopped_since is None else now - self.stopped_since
 
     def speed_drop_before_stop(self, window_s=3.0):
         """Biggest speed in the few seconds before stopping minus current speed.
-        A big drop in a short time looks like a crash (sudden stop)."""
-        if self.stopped_since is None or not self.speed_history:
+        A big drop in a short time looks like a crash (sudden stop).
+
+        The speeds from just before the stop are kept separately (pre_stop_speeds):
+        the normal speed history slowly fills up with 0 km/h while the vehicle stands
+        still, and the "sudden stop" would be forgotten after a few seconds."""
+        if self.stopped_since is None:
             return 0.0
+        source = self.pre_stop_speeds or self.speed_history
         start = self.stopped_since - window_s
-        before = [s for t, s in self.speed_history if start <= t <= self.stopped_since]
+        before = [s for t, s in source if start <= t <= self.stopped_since]
         return max(before, default=0.0) - (self.speed_kmh or 0.0)
+
+
+def update_motion(track, t, mx, my, max_speed=150, stopped_kmh=3.0):
+    """Add the vehicle's newest road position (meters) and update its speed and
+    "stopped" state. Used by the real detector AND the driving simulator, so both
+    measure speed in exactly the same way."""
+    if track.history:
+        t0, x0, y0 = track.history[-1]
+        if t > t0 and ((mx - x0) ** 2 + (my - y0) ** 2) ** 0.5 / (t - t0) * 3.6 > max_speed:
+            track.glitch_at = t        # the box jumped: tracker swapped IDs or the car was half hidden
+    track.history.append((t, mx, my))
+    raw = SpeedEstimator.speed_from_history(list(track.history))
+    if raw is not None and raw > max_speed:
+        # Impossible speed = a glitch: the vehicle is outside the calibrated area
+        # (far away, near the horizon) or the tracker swapped two IDs. Ignore it.
+        raw = None
+        track.glitch_at = t
+    if raw is None:
+        return
+    # Exponential smoothing: 50% new value, 50% old value -> steadier numbers
+    new = raw if track.speed_kmh is None else 0.5 * raw + 0.5 * track.speed_kmh
+    if track.speed_history:
+        tp, sp = track.speed_history[-1]
+        if t > tp and abs(new - sp) / 3.6 / (t - tp) > 20:
+            track.glitch_at = t        # speed changed faster than 2 g: a measurement jump
+    track.speed_kmh = new
+    track.speed_history.append((t, track.speed_kmh))
+    if track.speed_kmh < stopped_kmh:
+        if track.stopped_since is None:
+            track.stopped_since = t
+            track.pre_stop_speeds = [p for p in track.speed_history if p[0] >= t - 5.0]
+    else:
+        track.stopped_since = None
 
 
 def _side_of_line(point, line):
@@ -90,8 +135,9 @@ class VehicleDetector:
         """Analyze one frame taken at time `t` (seconds). Returns a result dict."""
         if self.started_at is None:
             self.started_at = t
+        h, w = frame.shape[:2]
+        self.frame_size = (w, h)
         if self.count_line is None:  # default: horizontal line at 75% of the height
-            h, w = frame.shape[:2]
             self.count_line = [[0, int(h * 0.75)], [w, int(h * 0.75)]]
 
         classes = list(self.vehicle_classes) + [self.person_class]
@@ -134,23 +180,16 @@ class VehicleDetector:
                                line_side=_side_of_line(foot, self.count_line))
             self.tracks[tid] = track
         track.bbox, track.last_seen = box, t
+        track.pixel_trail.append(foot)
 
         mx, my = self.speed.to_meters(*foot)
-        track.history.append((t, mx, my))
-        raw = SpeedEstimator.speed_from_history(list(track.history))
-        if raw is not None and raw > self.max_speed:
-            # Impossible speed = a glitch: the vehicle is outside the calibrated area
-            # (far away, near the horizon) or the tracker swapped two IDs. Ignore it.
-            raw = None
-        if raw is not None:
-            # Exponential smoothing: 50% new value, 50% old value -> steadier numbers
-            track.speed_kmh = raw if track.speed_kmh is None else 0.5 * raw + 0.5 * track.speed_kmh
-            track.speed_history.append((t, track.speed_kmh))
-            if track.speed_kmh < self.stopped_kmh:
-                if track.stopped_since is None:
-                    track.stopped_since = t
-            else:
-                track.stopped_since = None
+        # How coarse is the measurement here? Far from the camera one pixel can be half a meter.
+        ax, ay = self.speed.to_meters(foot[0] + 1, foot[1])
+        bx, by = self.speed.to_meters(foot[0], foot[1] + 1)
+        track.m_per_px = max(((ax - mx) ** 2 + (ay - my) ** 2) ** 0.5, ((bx - mx) ** 2 + (by - my) ** 2) ** 0.5)
+        w, h = self.frame_size
+        track.at_edge = x1 <= 2 or y1 <= 2 or x2 >= w - 2 or y2 >= h - 2
+        update_motion(track, t, mx, my, self.max_speed, self.stopped_kmh)
 
         # Line crossing: the side changed since last frame -> count it (only once)
         side = _side_of_line(foot, self.count_line)

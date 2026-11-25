@@ -25,6 +25,14 @@
       <div class="table-wrap"><table id="active"></table></div>
     </div>
     <div class="card">
+      <div class="card-head">
+        <h2>⚠️ Dangerous driving &amp; crash risk</h2>
+        <label class="toggle"><input type="checkbox" id="onlyPolice" onchange="renderIncidents()"> police alerts only</label>
+      </div>
+      <div class="muted" style="margin:4px 0 8px">Every vehicle is checked: crash, near miss, weaving, wrong way, speeding, harsh braking.</div>
+      <div class="table-wrap"><table id="incidents"></table></div>
+    </div>
+    <div class="card">
       <h2>Alert history</h2>
       <div class="table-wrap"><table id="alerts"></table></div>
     </div>
@@ -54,6 +62,10 @@
       🔒 Faces and plates are blurred. Nothing is recorded - the camera only streams while this window is open.
       <a id="camMapLink" target="_blank">Open location in Google Maps ↗</a>
     </div>
+    <div class="modal-sub"><b>Vehicles right now</b> <span id="vehInfo" class="muted"></span></div>
+    <div class="table-wrap"><table id="camVehicles"></table></div>
+    <div class="modal-sub"><b>Recent dangerous driving here</b></div>
+    <div class="table-wrap"><table id="camIncidents"></table></div>
   </div>
 </div>
 
@@ -66,6 +78,24 @@ const map = makeMap("map");
 const markers = {};
 let cams = [], alertsCache = [], openCamId = null;
 let seenAlerts = null;           // alert ids already shown (null = first load)
+let incidentsCache = [], seenIncidents = null;
+
+// ------------------------------------------------------------ per-vehicle incidents: shared helpers
+const KIND = {crash: ["💥", "Crash?"], wrong_way: ["⛔", "Wrong way"], weaving: ["〰️", "Weaving"],
+              near_miss: ["⚠️", "Near miss"], speeding: ["🏎", "Speeding"], harsh_brake: ["🛑", "Hard brake"]};
+const SEV_TEXT = {high: "URGENT", medium: "police alert", low: "minor"};
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, ch => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch]));
+}
+function sevBadge(sev) { return `<span class="sev sev-${sev}">${SEV_TEXT[sev] || sev}</span>`; }
+function flagChips(flags) {
+  return (flags || []).map(f => `<span class="chip sev-${f.severity}">${(KIND[f.kind] || ["", f.kind]).join(" ")}</span>`).join("");
+}
+function speedText(speed, limit) {
+  if (speed == null) return "-";
+  const over = limit && speed > limit + 10;          // same tolerance as the speeding rule
+  return `<span class="${over ? "over" : ""}">${speed.toFixed(0)} km/h</span>`;
+}
 
 // ------------------------------------------------------------ the "View camera" button
 function viewBtn(id, small) {
@@ -112,6 +142,23 @@ function updateCamInfo() {
     `${c.cause && c.status !== "GREEN" ? "Likely cause: " + c.cause + " · " : ""}` +
     `Speed ${c.avg_speed == null ? "-" : c.avg_speed.toFixed(0) + " km/h"} · ` +
     `Occupancy ${c.occupancy == null ? "-" : c.occupancy.toFixed(0) + "%"}`;
+
+  // every vehicle the AI is following right now, fastest first
+  const list = c.tracked || [];
+  document.getElementById("vehInfo").textContent =
+    (c.speed_limit ? `limit ${c.speed_limit} km/h · ` : "") + "updated every 5 s";
+  document.getElementById("camVehicles").innerHTML = list.length
+    ? "<tr><th>ID</th><th>Vehicle</th><th>Speed</th><th>Warnings</th></tr>" +
+      list.map(v => `<tr class="${v.flags.length ? "flagged" : ""}"><td>#${v.id}</td>
+        <td>${esc((v.color ? v.color + " " : "") + v.type)}${v.stopped ? ' <span class="muted">(stopped)</span>' : ""}</td>
+        <td>${speedText(v.speed, c.speed_limit)}</td>
+        <td>${flagChips(v.flags) || '<span class="muted">-</span>'}</td></tr>`).join("")
+    : `<tr><td class="muted">${c.status === "OFFLINE" ? "Camera offline." : "No vehicles on the road right now (or no per-vehicle data from this camera)."}</td></tr>`;
+
+  const here = incidentsCache.filter(i => i.camera_id === c.id).slice(0, 5);
+  document.getElementById("camIncidents").innerHTML = here.length
+    ? here.map(incidentRow).join("")
+    : '<tr><td class="muted">Nothing recorded yet.</td></tr>';
 }
 
 function closeCamera() {
@@ -124,12 +171,30 @@ function closeCamera() {
 document.addEventListener("keydown", e => { if (e.key === "Escape") closeCamera(); });
 
 // ------------------------------------------------------------ pop-up notice for new alerts
-function beep() {
+function beep(times = 1) {
   try {
     const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    const o = ctx.createOscillator(); o.frequency.value = 880; o.connect(ctx.destination);
-    o.start(); o.stop(ctx.currentTime + 0.25);
+    for (let i = 0; i < times; i++) {
+      const o = ctx.createOscillator(); o.frequency.value = 880; o.connect(ctx.destination);
+      o.start(ctx.currentTime + i * 0.35); o.stop(ctx.currentTime + i * 0.35 + 0.25);
+    }
   } catch (e) { /* the browser may block sound until the page is clicked once */ }
+}
+
+function incidentToast(i) {
+  const c = cams.find(x => x.id === i.camera_id) || {name: i.camera_id};
+  const [icon] = KIND[i.kind] || ["⚠️"];
+  const el = document.createElement("div");
+  el.className = "toast " + (i.severity === "high" ? "red" : "orange");
+  el.innerHTML = `<b>${icon} ${esc(i.label)}: ${esc(c.name)}</b> ${sevBadge(i.severity)}
+    <div>${esc(i.vehicle)}</div><div class="muted">${esc(i.details)}</div>
+    ${i.snapshot ? `<a href="/snapshots/${esc(i.snapshot)}" target="_blank"><img class="toast-img" src="/snapshots/${esc(i.snapshot)}" alt="snapshot"></a>` : ""}
+    <div class="toast-actions">${viewBtn(i.camera_id, true)}
+      <button class="btn-grey sm" onclick="this.closest('.toast').remove()">Dismiss</button></div>`;
+  el.querySelector(".btn-view").addEventListener("click", () => el.remove());
+  document.getElementById("toasts").appendChild(el);
+  beep(i.severity === "high" ? 3 : 1);
+  setTimeout(() => el.remove(), i.severity === "high" ? 180000 : 60000);
 }
 
 function toast(a) {
@@ -157,6 +222,8 @@ async function refresh() {
     const popup = `<b>${c.name}</b> (${c.id})<br>${badge(c.status)}<br>
       Speed: ${c.avg_speed == null ? "-" : c.avg_speed.toFixed(0) + " km/h"} |
       Occupancy: ${c.occupancy == null ? "-" : c.occupancy.toFixed(0) + "%"}<br>
+      ${c.max_speed != null ? "Fastest vehicle: " + speedText(c.max_speed, c.speed_limit) + "<br>" : ""}
+      ${c.incidents_1h ? "Risky driving (last hour): " + c.incidents_1h + "<br>" : ""}
       ${c.problem_duration_s ? "Problem for " + fmtDuration(c.problem_duration_s) + "<br>" : ""}
       ${c.cause && c.status !== "GREEN" ? "Cause: " + c.cause + "<br>" : ""}
       <div style="margin-top:6px">${viewBtn(c.id, true)}</div>`;
@@ -169,11 +236,14 @@ async function refresh() {
 
   // 2) table of all cameras
   document.getElementById("cams").innerHTML =
-    "<tr><th>Camera</th><th>Status</th><th>Vehicles</th><th>Speed</th><th>Occ.</th><th>Light</th><th></th></tr>" +
+    "<tr><th>Camera</th><th>Status</th><th>Vehicles</th><th>Avg speed</th><th>Fastest</th><th>Occ.</th>" +
+    "<th title='Risky driving events in the last hour'>Risky (1 h)</th><th>Light</th><th></th></tr>" +
     cams.map(c => `<tr><td>${c.name}<div class="muted">${c.id}${c.has_live ? " · 📹 live" : ""}</div></td>
       <td>${badge(c.status)}</td><td>${c.vehicles ?? "-"}</td>
       <td>${c.avg_speed == null ? "-" : c.avg_speed.toFixed(0)}</td>
+      <td>${speedText(c.max_speed, c.speed_limit)}</td>
       <td>${c.occupancy == null ? "-" : c.occupancy.toFixed(0) + "%"}</td>
+      <td>${c.incidents_1h ? `<b>${c.incidents_1h}</b>` : "-"}</td>
       <td>${c.light_mode || "-"}</td><td>${viewBtn(c.id, true)}</td></tr>`).join("");
 
   // 3) active problems (yellow + red), longest first - each with a View camera button
@@ -219,6 +289,39 @@ async function refreshAlerts() {
   seenAlerts = new Set([...(seenAlerts || []), ...ids]);
 }
 
+function incidentRow(i) {
+  const [icon, short] = KIND[i.kind] || ["⚠️", i.kind];
+  const cam = cams.find(x => x.id === i.camera_id);
+  return `<tr class="inc-${i.severity}"><td>${new Date(i.ts * 1000).toLocaleTimeString()}</td>
+    <td>${icon} <b>${esc(short)}</b> ${sevBadge(i.severity)}
+      <div class="muted">${esc(cam ? cam.name : i.camera_id)} · ${esc(i.vehicle)}</div>
+      <div class="muted">${esc(i.details)}</div></td>
+    <td>${i.snapshot ? `<a href="/snapshots/${esc(i.snapshot)}" target="_blank">
+         <img class="thumb" src="/snapshots/${esc(i.snapshot)}" alt="snapshot"></a>` : ""}</td>
+    <td>${viewBtn(i.camera_id, true)}</td></tr>`;
+}
+
+function renderIncidents() {
+  const onlyPolice = document.getElementById("onlyPolice").checked;
+  const rows = incidentsCache.filter(i => !onlyPolice || i.severity !== "low").slice(0, 25);
+  document.getElementById("incidents").innerHTML = rows.length
+    ? "<tr><th>Time</th><th>What happened</th><th>Picture</th><th></th></tr>" + rows.map(incidentRow).join("")
+    : '<tr><td class="muted">No dangerous driving seen yet 👍</td></tr>';
+}
+
+async function refreshIncidents() {
+  const res = await fetch("/api/incidents?limit=60");
+  if (!res.ok) return;
+  incidentsCache = await res.json();
+  renderIncidents();
+  // Pop-up + sound for new SERIOUS incidents (minor ones are only listed)
+  if (seenIncidents !== null) {
+    incidentsCache.filter(i => !seenIncidents.has(i.id) && i.severity !== "low").reverse().forEach(incidentToast);
+  }
+  seenIncidents = new Set([...(seenIncidents || []), ...incidentsCache.map(i => i.id)]);
+  if (openCamId) updateCamInfo();
+}
+
 async function loadForecast() {
   const res = await fetch("/api/forecast");
   const box = document.getElementById("forecast");
@@ -237,6 +340,7 @@ async function loadForecast() {
 
 (async () => {
   await Promise.all([refresh(), refreshAlerts()]);
+  await refreshIncidents();
   loadForecast();
   // Link from a Telegram alert:  /officer?camera=CAM02  -> open that camera straight away
   const wanted = new URLSearchParams(location.search).get("camera");
@@ -244,5 +348,6 @@ async function loadForecast() {
 })();
 setInterval(refresh, 3000);        // live: update every 3 seconds
 setInterval(refreshAlerts, 5000);
+setInterval(refreshIncidents, 2000);   // dangerous driving: check often, it is urgent
 </script>
 {% endblock %}

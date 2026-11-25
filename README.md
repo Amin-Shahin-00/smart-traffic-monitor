@@ -45,6 +45,8 @@ and the **likely cause**: a stopped vehicle, a possible accident, a broken traff
 1. **Check the light and the weather** (`traffic/conditions.py`). Dark = night, low contrast = fog or rain.
    Bad frames are brightened (CLAHE + gamma) and YOLO is allowed to be a little less strict.
 2. **Detect** (`traffic/detector.py`). YOLO draws a box around every car, bus, motorcycle and truck.
+   *Then every vehicle is checked on its own for a crash, near miss, weaving, wrong way, speeding or harsh braking
+   (`traffic/behavior.py`). Those alerts go out at once, with no timer (section 10).*
 3. **Track.** ByteTrack gives each vehicle an ID number that stays the same in every frame,
    so we know that "car #14" now is the same car as "car #14" a second ago.
 4. **Measure speed** (`traffic/speed.py`). We tell the program where 4 points on the road are in real
@@ -81,6 +83,7 @@ smart-traffic-monitor/
 ├── dashboard/             ← Flask web app: officer, public and statistics pages
 ├── tools/
 │   ├── simulate_cameras.py       demo data for the dashboard (no video needed)
+│   ├── simulate_driving.py       simulated camera with speeding, weaving, near miss, crash, wrong way
 │   ├── simulate_intersection.py  fixed vs adaptive traffic light + failure + ambulance tests
 │   ├── train_predictor.py        trains the "tomorrow's jams" model
 │   ├── evaluate.py               compares the system with your hand-counted ground truth
@@ -90,7 +93,7 @@ smart-traffic-monitor/
 │   └── download_web_libs.py      saves map/chart libraries so the dashboard works offline
 ├── sites/                 ← per-camera settings (road area, count line, calibration)
 ├── clips/                 ← test videos (public clips + ATTRIBUTION.md; add your own here)
-├── tests/test_logic.py    ← 26 automatic tests of every rule
+├── tests/                 ← 45 automatic tests of every rule (test_logic.py + test_behavior.py)
 ├── docs/                  ← testing plan, impact, cost, privacy & reliability, paper + slides outline
 └── results/               ← simulation results, impact report, your results table
 ```
@@ -108,7 +111,7 @@ python -m venv .venv
 pip install -r requirements.txt
 copy .env.example .env            # then open .env and fill in the Telegram values (section 6)
 python tools/download_web_libs.py # so the dashboard works without internet at the competition
-python -m pytest -q               # should print: 26 passed
+python -m pytest -q               # should print: 45 passed
 ```
 
 The first time you run the camera program, YOLO downloads `yolov8n.pt` (about 6 MB) automatically.
@@ -214,6 +217,7 @@ Without these values the alerts are printed in the terminal instead, so the demo
 | 15 | Testing | `docs/01_testing_plan.md`, `tools/evaluate.py` | |
 | 16 | Impact | `docs/02_impact_estimate.md`, `tools/impact.py` | |
 | 17 | Paper + slides | `docs/05_…`, `docs/06_…` | |
+| 18 | Dangerous driving + crash risk + every car's speed | `traffic/behavior.py`, `traffic/incidents.py` | section 10, `python tools/simulate_driving.py --check` |
 
 ### Training an emergency-vehicle model (optional, more accurate)
 The standard YOLO model doesn't know the word "ambulance". To teach it:
@@ -257,3 +261,68 @@ python tools/make_traffic_light_video.py      # -> results/traffic_light_demo.mp
 ```
 It shows the fixed timer and the smart light side by side on the same cars. The busier direction gets the longer green,
 and the long green moves over when the other direction becomes busy.
+
+---
+
+## 10. New: dangerous driving, crash risk and every car's speed
+
+The rest of the system looks at the **road** as a whole and waits minutes before alerting. This part watches
+**every single vehicle** and tells the police **straight away** (`traffic/behavior.py`, settings in
+`config.yaml → behavior`):
+
+| What | How it is recognised (simple rules, all in meters on the road) | Who is told |
+|---|---|---|
+| 💥 **Possible crash** | two vehicles stop **suddenly** (speed fell 30+ km/h within 2 s), their boxes touch, and they stay stopped 5 s | Telegram, URGENT |
+| ⛔ **Wrong-way driver** | moving against the legal direction for 2 s (one-way roads only: set `wrong_way_direction`) | Telegram, URGENT |
+| 〰️ **Weaving** | the car swings left-right-left across its lane 3+ times within 8 s (a lane change is 1 swing, an overtake 2) → drunk/sleepy driver or a broken car | Telegram |
+| ⚠️ **Near miss** | **time to collision** below 1.5 s: if nobody changed speed or direction, they would crash within 1.5 s | Telegram if below 0.75 s, else dashboard |
+| 🏎 **Speeding** | faster than limit + 10 km/h for 1.5 s | Telegram if 30+ km/h over, else dashboard |
+| 🛑 **Harsh braking** | slowing down faster than 4.5 m/s² | dashboard |
+
+**How does it "predict" crashes?** Near misses happen much more often than crashes, in the same places. So a near miss
+is marked on the live video the moment it happens (a crash that follows is confirmed with higher confidence), and the
+**Statistics** page ranks the roads by near misses and risky driving. The roads at the top are where crashes are most
+likely to happen *before* anybody gets hurt, which makes them good places for patrols or a better road design.
+
+**What the officer sees:**
+* **Telegram:** what happened, the vehicle ("white car #14, 72 km/h, toward the camera"), the reason, a map pin, the
+  live-view link, and a picture with the car highlighted, the path it drove, and a **zoomed view** of it.
+  Plates and faces stay blurred. At most 4 messages per minute per camera.
+* **Dashboard `/officer`:** the *Dangerous driving & crash risk* list, plus a pop-up with sound for serious events.
+  In the *All cameras* table: the fastest vehicle now and the number of risky events in the last hour.
+* **"📹 View camera":** every car has a box with its **speed**. A car with a warning gets an orange or red box, the
+  warning word and its path. Under the video is a ***Vehicles right now*** table (color, type, speed, warnings),
+  fastest first.
+
+**Try it without a real crash (simulated):**
+```powershell
+python tools/simulate_driving.py --check        # one 150 s script, fast: prints every incident found
+python tools/demo.py                            # CAM03 "Queen Rania St" is now the simulated dangerous-driving camera
+```
+On CAM03, a car speeds every 150 s, a car weaves, a car brakes hard and is nearly hit, then a rear-end crash happens,
+and then a wrong-way driver appears. The cars go through the same rules as real video (only YOLO is replaced), and
+everything is marked SIMULATED.
+
+**Set it up for a real camera** (in its `sites/*.yaml`):
+```yaml
+behavior:
+  speed_limit_kmh: 60
+  wrong_way_direction: [0, 1]       # only for a one-way road, e.g. traffic drives toward the camera
+  direction_names: {"+y": "southbound to Sports City", "-y": "northbound to University Gate"}
+```
+The speed calibration (section 5) must be good, because every rule uses meters and km/h.
+
+**Tested on our real clips** (see `results/pilot_results.md`): on the foggy junction the first version raised 21 false
+events. All of them came from bad **measurements**, not bad driving: cars far away (where 1 pixel ≈ 0.5 m), cars cut off
+at the picture border, and the tracker swapping two IDs. Now only vehicles that can be measured well are judged,
+and that left **0 police alerts and 2 minor harsh-braking notes**. The Nairobi jam gave 0 events.
+
+**Honest limits:**
+* No real crash, weaving or wrong-way driver is in our test clips yet. These rules are tested on simulated paths
+  (`tests/test_behavior.py`, 18 tests) and checked for false alarms on real video. Record real examples, or use public
+  CCTV accident clips, to measure how many real events they catch.
+* A crash is only confirmed after the cars have stood still for 5 s. This avoids alarms for cars that brake hard and then
+  drive on.
+* A single-vehicle crash (a car hitting a wall) is not recognised as a crash. It shows up later as a "stopped vehicle".
+* Only vehicles close enough to measure are judged (`max_meters_per_pixel: 0.15`). Far down the road nothing is flagged.
+* Plates stay blurred, so the system describes the car (color, type, direction), not who owns it.

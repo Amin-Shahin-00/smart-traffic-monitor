@@ -12,6 +12,7 @@ Optional protection: set OFFICER_PASSWORD in .env and the officer page,
 alerts and snapshots will ask for a password (user name: officer).
 """
 import base64
+import json
 import os
 import sys
 import time
@@ -99,11 +100,16 @@ def camera_statuses():
     """Config cameras + their latest state from the database."""
     states = {s["camera_id"]: s for s in storage.latest_states(DB)}
     now = time.time()
+    # risky-driving events per camera in the last hour (near misses, speeding, ...)
+    risky = {}
+    for i in storage.recent_incidents(DB, 10000, since_ts=now - 3600):
+        risky[i["camera_id"]] = risky.get(i["camera_id"], 0) + 1
     out = []
     for cam in cfg["cameras"]:
         s = states.get(cam["id"], {})
         status = s.get("status")
-        if not s or now - (s.get("ts") or 0) > OFFLINE_AFTER_S:
+        offline = not s or now - (s.get("ts") or 0) > OFFLINE_AFTER_S
+        if offline:
             status = "OFFLINE"
         problem = s.get("problem_since")
         cam = {k: v for k, v in cam.items() if k != "stream_url"}   # never send stream addresses to browsers
@@ -114,7 +120,12 @@ def camera_statuses():
                     "emergency": bool(s.get("emergency")), "light_mode": s.get("light_mode"),
                     "updated": s.get("ts"),
                     "problem_duration_s": (now - problem) if (problem and status in ("YELLOW", "RED"))
-                    else None})
+                    else None,
+                    # every vehicle on the road right now (id, type, color, speed, warnings)
+                    "tracked": [] if offline or not s.get("tracked_json") else json.loads(s["tracked_json"]),
+                    "max_speed": None if offline else s.get("max_speed"),
+                    "speed_limit": s.get("speed_limit"),
+                    "incidents_1h": risky.get(cam["id"], 0)})
     return out
 
 
@@ -175,6 +186,13 @@ def live(camera_id):
 @officer_only
 def api_alerts():
     return jsonify(storage.recent_alerts(DB, int(request.args.get("limit", 50))))
+
+
+@app.route("/api/incidents")
+@officer_only
+def api_incidents():
+    """Per-vehicle events: crash, near miss, weaving, wrong way, speeding, harsh braking."""
+    return jsonify(storage.recent_incidents(DB, int(request.args.get("limit", 50))))
 
 
 @app.route("/snapshots/<path:name>")
@@ -258,7 +276,23 @@ def api_stats():
     result["alerts"] = {"count": len(opened), "by_cause": causes,
                         "avg_minutes_to_clear": round(sum(durations) / len(durations) / 60, 1)
                         if durations else None}
+    result["safety"] = road_safety(time.time() - days * 86400, names)
     return jsonify(result)
+
+
+def road_safety(since_ts, names):
+    """Risky-driving events per road. Near misses happen far more often than crashes and in
+    the same places, so the roads at the top are where crashes are most likely to happen."""
+    rows = {}
+    for i in storage.recent_incidents(DB, 100000, since_ts=since_ts):
+        r = rows.setdefault(i["camera_id"], {"camera_id": i["camera_id"],
+                                             "name": names.get(i["camera_id"], i["camera_id"]),
+                                             "total": 0, "police_alerts": 0})
+        r[i["kind"]] = r.get(i["kind"], 0) + 1
+        r["total"] += 1
+        r["police_alerts"] += i["severity"] in ("medium", "high")
+    # rank: crashes first, then near misses, then everything else
+    return sorted(rows.values(), key=lambda r: (-r.get("crash", 0), -r.get("near_miss", 0), -r["total"]))
 
 
 @app.route("/api/forecast")
@@ -295,6 +329,8 @@ def api_ingest():
         payload["snapshot"] = name
     if msg["kind"] == "alert":
         storage.save_alert(DB, payload)
+    elif msg["kind"] == "incident":
+        storage.save_incident(DB, payload)
     else:
         storage.save_reading(DB, payload)
     return jsonify({"ok": True})

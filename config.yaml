@@ -82,6 +82,41 @@ causes:
   heavy_flow_per_min: 25       # many vehicles still crossing per minute -> plain heavy volume
 
 # ---------------------------------------------------------------------
+# 5b) DANGEROUS DRIVING + CRASH RISK  (every vehicle, alert straight away)
+#     See traffic/behavior.py for how each rule works.
+#     Put the road's real speed limit per camera in its sites/*.yaml file.
+# ---------------------------------------------------------------------
+behavior:
+  enabled: true
+  speed_limit_kmh: 60          # the legal limit on this road
+  speeding_tolerance_kmh: 10   # speeds are measured ±10-15%, so only clearly faster cars are flagged
+  speeding_seconds: 1.5        # must stay too fast this long (one glitchy measurement is ignored)
+  dangerous_speed_over_kmh: 30 # this much over the limit -> police alert (less -> dashboard only)
+  harsh_brake_mps2: 4.5        # slowing faster than 4.5 m/s² (~0.45 g) = emergency braking
+  harsh_brake_min_speed_kmh: 25
+  max_real_decel_mps2: 10      # tyres can't stop faster than ~1 g: more = a measurement error, ignored
+  weave_window_seconds: 8      # look at the last 8 s of each car's path
+  weave_min_swings: 3          # left-right-left = 3 swings (a lane change is 1, an overtake 2)
+  weave_min_swing_m: 0.8       # each swing at least 0.8 m sideways (box jitter is ~0.3 m)
+  weave_max_swing_m: 4.5       # wider than a lane = a turn or a tracking error, not weaving
+  weave_min_speed_kmh: 20      # slow cars in a jam move sideways to find gaps - ignore them
+  max_meters_per_pixel: 0.15   # only judge vehicles close enough to measure (far away 1 px can be 0.5 m)
+  ttc_seconds: 1.5             # time-to-collision below 1.5 s = near miss (traffic-safety standard)
+  ttc_alert_seconds: 0.75      # below this -> police alert; 0.75-1.5 s -> dashboard + statistics only
+  min_closing_kmh: 15          # the two vehicles must approach each other at least this fast (ignores queues)
+  near_miss_frames: 3          # must be seen on 3 frames in a row (ignores one-frame tracking glitches)
+  crash_overlap_iou: 0.05      # crash: two STOPPED vehicles whose boxes touch ...
+  crash_drop_kmh: 30           # ... after a sudden stop (speed fell 30+ km/h within 2 s) ...
+  crash_drop_window_s: 2.0
+  crash_confirm_seconds: 5     # ... and they stay stopped 5 s (crashed cars don't drive on)
+  wrong_way_direction: null    # ONE-WAY roads only: legal direction in road meters, e.g. [0, 1] = toward the camera
+  wrong_way_seconds: 2
+  direction_names: {}          # e.g. {"+y": "southbound to Sports City", "-y": "northbound to University Gate"}
+  telegram_min_severity: medium  # low = everything | medium = crash, wrong-way, weaving, dangerous speed,
+                                 #   very close near miss | high = crash + wrong-way only
+  max_telegram_per_minute: 4   # never flood the officer's phone
+
+# ---------------------------------------------------------------------
 # 6) EMERGENCY VEHICLES
 # ---------------------------------------------------------------------
 emergency:
@@ -103,6 +138,7 @@ privacy:
   snapshot_retention_hours: 24 # alert snapshots (already blurred) are deleted after 24 h
   snapshot_max_width: 640      # snapshots are shrunk so plates/faces can't be read even if YOLO missed a vehicle
   live_max_width: 960          # officer live view: blurred, never recorded, only streamed while someone watches
+  incident_zoom: true          # incident pictures get a zoomed view of the vehicle (plate + faces still blurred)
 
 # ---------------------------------------------------------------------
 # 8) NIGHT / BAD WEATHER
