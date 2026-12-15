@@ -247,6 +247,12 @@ The standard YOLO model doesn't know the word "ambulance". To teach it:
 ```powershell
 python tools/demo.py
 ```
+
+**Presenting to judges: guided demo tour.** `python tools/demo.py --tour` opens the dashboard with a 12-step tour
+(or press **Demo tour** in the header). It walks through the overview, the map, real AI video, the live camera view,
+alerts, dangerous driving, the forecast, the smart traffic light video, the drivers' fastest route, the reports and
+the cost. Next/Back buttons, or Right/Left arrow keys and a presentation clicker; Esc ends it. `?tour=5` in the address
+jumps to step 5. Start the demo about 3 minutes early: the two real-video cameras take a while to load.
 * When a road turns **yellow or red**, or an alert arrives, press **📹 View camera** to watch that camera live. The button is
   in *Active problems*, *All cameras*, the map pins, the alert history and the pop-up notice. The live view is blurred
   (faces and plates), never recorded, and the camera only streams while the window is open.

@@ -97,6 +97,12 @@ def public_page():
     return render_template("public.html", page="public", nodes=nodes)
 
 
+@app.route("/media/traffic_light_demo.mp4")
+def traffic_light_video():
+    """Fixed vs smart traffic light video, shown in the demo tour (made by tools/make_traffic_light_video.py)."""
+    return send_from_directory(Path(__file__).resolve().parent.parent / "results", "traffic_light_demo.mp4")
+
+
 @app.route("/stats")
 def stats_page():
     return render_template("stats.html", page="stats")

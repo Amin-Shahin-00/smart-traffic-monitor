@@ -13,6 +13,10 @@ It starts:
   5. simulated data for the other 3 cameras
 
 Press Ctrl+C in this window to stop everything.
+
+For judges:  python tools/demo.py --tour   opens the browser with the guided demo tour
+(12 steps across the three pages; Right arrow / clicker = next). The "Demo tour"
+button in the header starts it too.
 """
 import subprocess
 import sys
@@ -55,7 +59,7 @@ def main():
             procs.append(start(args, logs))
             time.sleep(2)
         time.sleep(4)
-        webbrowser.open("http://127.0.0.1:5000/officer")
+        webbrowser.open("http://127.0.0.1:5000/officer" + ("?tour=1" if "--tour" in sys.argv else ""))
         print("\nDemo running. Officer page: http://127.0.0.1:5000/officer  (Ctrl+C to stop)")
         print(f"Messages from each part are in {logs}\n")
         while True:
