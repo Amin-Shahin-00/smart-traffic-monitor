@@ -1,33 +1,41 @@
 {% extends "base.html" %}
-{% block title %}Road Status for Drivers{% endblock %}
+{% block title %}Road status{% endblock %}
+{% block head %}
+<div>
+  <h1>Road status for drivers <span class="sub" style="font-size:15px;font-weight:500">· <span lang="ar" dir="rtl">حالة الطرق</span></span></h1>
+  <p>Current traffic on monitored roads, and the fastest route right now.</p>
+</div>
+<div class="legend">
+  <span><i class="line" style="background:#18794e"></i>Free</span>
+  <span><i class="line" style="background:#b7791f"></i>Slow</span>
+  <span><i class="line" style="background:#c53030"></i>Jammed</span>
+  <span><i class="line" style="background:#1a73e8;height:5px"></i>Fastest route</span>
+</div>
+{% endblock %}
 {% block content %}
 <div class="grid">
   <div class="card">
-    <h2>Roads right now</h2>
-    <div class="legend muted">
-      <span>━ <b style="color:#1f9d55">Free</b></span>
-      <span>━ <b style="color:#e0a800">Slow</b></span>
-      <span>━ <b style="color:#d93025">Jammed</b></span>
-      <span>┅ <b style="color:#1a73e8">Suggested route</b></span>
-    </div>
-    <div id="map" class="map"></div>
+    <div class="card-head"><h2><svg class="i"><use href="#i-map"/></svg>Roads right now</h2><span class="sub" id="updated"></span></div>
+    <div id="map" class="map" style="height:560px"></div>
   </div>
   <div>
     <div class="card">
-      <h2>Plan your trip</h2>
-      <label>From
-        <select id="from">{% for k, n in nodes.items() %}<option value="{{k}}">{{n.name}}</option>{% endfor %}</select>
-      </label>
-      <label>To
-        <select id="to">{% for k, n in nodes.items() %}<option value="{{k}}" {{ 'selected' if k=='C' }}>{{n.name}}</option>{% endfor %}</select>
-      </label>
-      <button onclick="route()">Find best route</button>
-      <div id="routeResult"></div>
+      <div class="card-head"><h2><svg class="i"><use href="#i-route"/></svg>Plan your trip</h2></div>
+      <div class="card-body">
+        <label class="field">From
+          <select id="from">{% for k, n in nodes.items() %}<option value="{{k}}">{{n.name}}</option>{% endfor %}</select>
+        </label>
+        <label class="field">To
+          <select id="to">{% for k, n in nodes.items() %}<option value="{{k}}" {{ 'selected' if k=='C' }}>{{n.name}}</option>{% endfor %}</select>
+        </label>
+        <button class="btn" onclick="route()">Find the fastest route</button>
+        <div id="routeResult" aria-live="polite"></div>
+      </div>
     </div>
     <div class="card">
-      <h2>Road list</h2>
-      <table id="roads"></table>
-      <p class="muted">Only traffic numbers are shown. No video or personal data is published.</p>
+      <div class="card-head"><h2>Monitored roads</h2></div>
+      <div class="table-wrap"><table id="roads"></table></div>
+      <div class="card-note">Only traffic numbers are published. No video or personal data is shown to the public.</div>
     </div>
   </div>
 </div>
@@ -37,7 +45,10 @@
 const map = makeMap("map");
 // Layers only exist when the map library loaded
 const roadLayer = map ? L.layerGroup().addTo(map) : null;
+// the route gets its own pane above the roads, which are redrawn every 5 s and would cover it
+if (map) map.createPane("route").style.zIndex = 450;
 const routeLayer = map ? L.layerGroup().addTo(map) : null;
+const ROUTE_COLOR = "#1a73e8";
 const LABEL = {GREEN: "Free", YELLOW: "Slow", RED: "Jammed", OFFLINE: "No data"};
 
 async function refresh() {
@@ -45,41 +56,53 @@ async function refresh() {
   if (map) {
     const net = await (await fetch("/api/network")).json();
     roadLayer.clearLayers();
-    net.edges.forEach(e => L.polyline(e.coords, {color: color(e.status), weight: 7, opacity: .85})
-      .bindTooltip(`${net.nodes[e.from].name} – ${net.nodes[e.to].name}: ${LABEL[e.status] || "No data"}`)
+    net.edges.forEach(e => L.polyline(e.coords, {color: color(e.status), weight: 7, opacity: .9})
+      .bindTooltip(`${esc(net.nodes[e.from].name)} – ${esc(net.nodes[e.to].name)}: ${LABEL[e.status] || "No data"}`)
       .addTo(roadLayer));
-    Object.values(net.nodes).forEach(n => L.circleMarker([n.lat, n.lon], {radius: 5, color: "#333"})
-      .bindTooltip(n.name).addTo(roadLayer));
+    Object.values(net.nodes).forEach(n => L.circleMarker([n.lat, n.lon], {radius: 5, color: "#0c1a2b", weight: 2, fillColor: "#fff", fillOpacity: 1})
+      .bindTooltip(esc(n.name)).addTo(roadLayer));
   }
 
   const cams = await (await fetch("/api/cameras?public=1")).json();
-  document.getElementById("roads").innerHTML = "<tr><th>Road</th><th>Status</th><th>Speed</th></tr>" +
-    cams.map(c => `<tr><td>${c.name}</td><td>${badge(c.status)}</td>
-      <td>${c.avg_speed == null ? "-" : c.avg_speed.toFixed(0) + " km/h"}</td></tr>`).join("");
+  document.getElementById("roads").innerHTML = "<tr><th>Road</th><th>Status</th><th class='num'>Speed</th></tr>" +
+    cams.map(c => `<tr><td>${esc(c.name)}</td><td>${badge(c.status, LABEL[c.status])}</td>
+      <td class="num">${num(c.avg_speed, " km/h")}</td></tr>`).join("");
+  document.getElementById("updated").textContent = "Updated " + new Date().toLocaleTimeString("en-GB");
 }
 
 async function route() {
   const from = document.getElementById("from").value, to = document.getElementById("to").value;
   const box = document.getElementById("routeResult");
-  if (from === to) { box.innerHTML = "<p class='muted'>Choose two different places.</p>"; return; }
-  const r = await (await fetch(`/api/route?from=${from}&to=${to}`)).json();
-  if (r.error) { box.textContent = r.error; return; }
+  if (from === to) { box.innerHTML = "<div class='route-box'>Choose two different places.</div>"; return; }
+  const r = await (await fetch(`/api/route?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`)).json();
+  if (r.error) { box.innerHTML = `<div class='route-box'>${esc(r.error)}</div>`; return; }
   if (map) {
     routeLayer.clearLayers();
-    L.polyline(r.suggested.coords, {color: "#1a73e8", weight: 4, dashArray: "8 8"}).addTo(routeLayer);
-    map.fitBounds(L.latLngBounds(r.suggested.coords).pad(0.3));
+    const c = r.suggested.coords;
+    // white casing under a bright blue line, so the route stands out on top of the road colors
+    const pane = "route";
+    L.polyline(c, {pane, color: "#fff", weight: 13, opacity: .95, lineCap: "round", lineJoin: "round"}).addTo(routeLayer);
+    L.polyline(c, {pane, color: ROUTE_COLOR, weight: 8, lineCap: "round", lineJoin: "round"}).addTo(routeLayer);
+    L.circleMarker(c[0], {pane, radius: 9, color: "#fff", weight: 3, fillColor: ROUTE_COLOR, fillOpacity: 1})
+      .bindTooltip("Start: " + esc(r.suggested.names[0])).addTo(routeLayer);
+    L.circleMarker(c[c.length - 1], {pane, radius: 9, color: ROUTE_COLOR, weight: 4, fillColor: "#fff", fillOpacity: 1})
+      .bindTooltip("Destination: " + esc(r.suggested.names.at(-1))).addTo(routeLayer);
+    map.fitBounds(L.latLngBounds(c).pad(0.3));
   }
-  box.innerHTML = `<div class="route-box">
-    <b>Best route now:</b> ${r.suggested.names.join(" → ")}<br>
+  box.innerHTML = `<div class="route-box ${r.is_alternative ? "alt" : ""}">
+    <b>Fastest route now:</b> ${r.suggested.names.map(esc).join(" → ")}<br>
     ${r.suggested.km} km · about ${r.suggested.minutes} min
+    <a class="btn gmaps" href="${googleMapsLink(r.suggested.stops)}" target="_blank" rel="noopener">
+      <svg class="i"><use href="#i-pin"/></svg>Open in Google Maps</a>
     ${r.is_alternative
-      ? `<br><br>⚠️ The usual route (${r.usual.names.join(" → ")}) has traffic.
+      ? `<br><br>The usual route (${r.usual.names.map(esc).join(" → ")}) has traffic.
          This alternative saves about <b>${r.minutes_saved} min</b>.`
-      : `<br><span class="muted">The usual route is the fastest right now.</span>`}
+      : `<br><span class="sub">The usual route is the fastest right now.</span>`}
   </div>`;
 }
 
 refresh();
+route();   // show the default trip's fastest route straight away
 setInterval(refresh, 5000);
 </script>
 {% endblock %}

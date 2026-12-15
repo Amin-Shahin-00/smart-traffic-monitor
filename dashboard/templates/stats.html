@@ -1,82 +1,96 @@
 {% extends "base.html" %}
-{% block title %}Traffic Statistics{% endblock %}
+{% block title %}Reports{% endblock %}
+{% block head %}
+<div>
+  <h1>Traffic and road-safety reports</h1>
+  <p id="info">Congestion, peak hours and risky driving per road.</p>
+</div>
+<div class="segmented" role="tablist">
+  <button id="bday" class="on" onclick="load('day')">Last 24 hours</button>
+  <button id="bweek" onclick="load('week')">Last 7 days</button>
+</div>
+{% endblock %}
 {% block content %}
+<div class="kpis three">
+  <div class="kpi"><div class="kpi-label">Congestion alerts sent</div><div class="kpi-value" id="kAlerts">–</div></div>
+  <div class="kpi"><div class="kpi-label">Peak hours</div><div class="kpi-value" id="kPeak">–</div></div>
+  <div class="kpi"><div class="kpi-label">Average time to clear a jam</div><div class="kpi-value" id="kClear">–</div></div>
+</div>
 <div class="card">
-  <button onclick="load('day')" id="bday">Daily report (last 24 h)</button>
-  <button onclick="load('week')" id="bweek">Weekly report (last 7 days)</button>
-  <span id="info" class="muted"></span>
-</div>
-<div class="grid3">
-  <div class="card"><div class="muted">Alerts sent</div><div class="kpi" id="kAlerts">-</div></div>
-  <div class="card"><div class="muted">Peak hours</div><div class="kpi" id="kPeak">-</div></div>
-  <div class="card"><div class="muted">Avg. time to clear a jam</div><div class="kpi" id="kClear">-</div></div>
-</div>
-<div class="card"><h2>Road safety: risky driving by road</h2>
+  <div class="card-head"><h2><svg class="i"><use href="#i-alert"/></svg>Road safety: risky driving by road</h2></div>
   <div class="table-wrap"><table id="safety"></table></div>
-  <p class="muted">Near misses happen much more often than crashes, and in the same places. The roads at the top are
-    where crashes are most likely to happen - good places for patrols, speed checks or a better road design.</p></div>
-<div class="grid">
-  <div class="card"><h2>Average road occupancy by hour</h2><canvas id="hourChart" height="130"></canvas></div>
-  <div class="card"><h2>Worst roads (minutes in RED)</h2><div class="table-wrap"><table id="worst"></table></div></div>
+  <div class="card-note">Near misses happen far more often than crashes, and in the same places. Roads at the top are
+    where crashes are most likely: priority locations for patrols, speed enforcement or road-design review.</div>
 </div>
-<div class="grid">
-  <div class="card" id="heatCard" style="display:none"><h2>Weekly pattern (day × hour)</h2>
-    <div class="table-wrap"><table class="heat" id="heat"></table></div>
-    <p class="muted">Darker red = more congestion. Use this to plan officer shifts.</p></div>
-  <div class="card"><h2>Alert causes</h2><canvas id="causeChart" height="130"></canvas></div>
+<div class="grid2">
+  <div class="card"><div class="card-head"><h2>Average road occupancy by hour</h2></div>
+    <div class="card-body"><canvas id="hourChart" height="150" aria-label="Average road occupancy by hour"></canvas></div></div>
+  <div class="card"><div class="card-head"><h2>Most congested roads</h2></div>
+    <div class="table-wrap"><table id="worst"></table></div></div>
+</div>
+<div class="grid2">
+  <div class="card" id="heatCard" style="display:none"><div class="card-head"><h2>Weekly pattern, day × hour</h2></div>
+    <div class="card-body"><div class="table-wrap"><table class="heat" id="heat"></table></div>
+    <p class="sub">Darker red means more congestion. Use it to plan officer shifts.</p></div></div>
+  <div class="card"><div class="card-head"><h2>Congestion alerts by cause</h2></div>
+    <div class="card-body"><canvas id="causeChart" height="150" aria-label="Alerts by cause"></canvas></div></div>
 </div>
 {% endblock %}
 {% block scripts %}
 <script>
 let hourChart, causeChart;
+if (window.Chart) { Chart.defaults.font.family = getComputedStyle(document.body).fontFamily; Chart.defaults.color = "#5a6a7e"; }
 
 function heatColor(level) {           // 0 = green ... 2 = red
-  if (level < 0.5) return "#1f9d55";
-  if (level < 1.0) return "#8fbf3f";
-  if (level < 1.4) return "#e0a800";
-  if (level < 1.7) return "#e8710a";
-  return "#d93025";
+  if (level < 0.5) return "#18794e";
+  if (level < 1.0) return "#7da44a";
+  if (level < 1.4) return "#b7791f";
+  if (level < 1.7) return "#c05621";
+  return "#c53030";
 }
 
 async function load(period) {
+  document.getElementById("bday").classList.toggle("on", period === "day");
+  document.getElementById("bweek").classList.toggle("on", period === "week");
   const s = await (await fetch("/api/stats?period=" + period)).json();
-  if (s.empty) { document.getElementById("info").textContent = "No data yet - run a camera or the simulator."; return; }
-  document.getElementById("info").textContent = `${s.readings} readings analysed`;
+  if (s.empty) { document.getElementById("info").textContent = "No data yet. Run a camera or the simulator."; return; }
+  document.getElementById("info").textContent = `${s.readings.toLocaleString("en-GB")} readings analysed for this period.`;
   document.getElementById("kAlerts").textContent = s.alerts.count;
-  document.getElementById("kPeak").textContent = s.peak_hours.map(h => String(h).padStart(2, "0") + ":00").join(", ");
-  document.getElementById("kClear").textContent = s.alerts.avg_minutes_to_clear == null ? "-" : s.alerts.avg_minutes_to_clear + " min";
+  document.getElementById("kPeak").textContent = s.peak_hours.map(h => String(h).padStart(2, "0") + ":00").join(", ") || "–";
+  document.getElementById("kClear").innerHTML = s.alerts.avg_minutes_to_clear == null ? "–" : s.alerts.avg_minutes_to_clear + "<small> min</small>";
 
   hourChart?.destroy();
   if (window.Chart) hourChart = new Chart(document.getElementById("hourChart"), {
     type: "bar",
-    data: {labels: s.hourly.map(h => h.hour + ":00"),
+    data: {labels: s.hourly.map(h => String(h.hour).padStart(2, "0")),
            datasets: [{label: "Occupancy %", data: s.hourly.map(h => h.occupancy),
-                       backgroundColor: s.hourly.map(h => heatColor(h.level))}]},
-    options: {plugins: {legend: {display: false}}, scales: {y: {beginAtZero: true, max: 100}}}
+                       backgroundColor: s.hourly.map(h => heatColor(h.level)), borderRadius: 2}]},
+    options: {plugins: {legend: {display: false}}, scales: {y: {beginAtZero: true, max: 100, grid: {color: "#eef1f5"}},
+              x: {grid: {display: false}}}}
   });
 
-  const kinds = [["crash", "💥 Crash?"], ["near_miss", "⚠️ Near miss"], ["weaving", "〰️ Weaving"],
-                 ["wrong_way", "⛔ Wrong way"], ["speeding", "🏎 Speeding"], ["harsh_brake", "🛑 Hard brake"]];
+  const kinds = [["crash", "Crash"], ["near_miss", "Near miss"], ["weaving", "Weaving"],
+                 ["wrong_way", "Wrong way"], ["speeding", "Speeding"], ["harsh_brake", "Harsh braking"]];
   document.getElementById("safety").innerHTML = s.safety && s.safety.length
-    ? "<tr><th>#</th><th>Road</th>" + kinds.map(k => `<th>${k[1]}</th>`).join("") + "<th>Police alerts</th></tr>" +
-      s.safety.map((r, i) => `<tr><td>${i + 1}</td><td>${r.name}</td>` +
-        kinds.map(k => `<td>${r[k[0]] || 0}</td>`).join("") + `<td><b>${r.police_alerts}</b></td></tr>`).join("")
-    : "<tr><td class='muted'>No risky driving recorded in this period.</td></tr>";
+    ? "<tr><th>#</th><th>Road</th>" + kinds.map(k => `<th class="num">${k[1]}</th>`).join("") + "<th class='num'>Police alerts</th></tr>" +
+      s.safety.map((r, i) => `<tr><td>${i + 1}</td><td><b>${esc(r.name)}</b></td>` +
+        kinds.map(k => `<td class="num">${r[k[0]] || "–"}</td>`).join("") + `<td class="num"><b>${r.police_alerts}</b></td></tr>`).join("")
+    : "<tr><td class='empty'>No risky driving recorded in this period.</td></tr>";
 
   document.getElementById("worst").innerHTML =
-    "<tr><th>#</th><th>Road</th><th>Red min</th><th>Yellow min</th><th>Avg speed</th></tr>" +
-    s.worst_roads.map((w, i) => `<tr><td>${i + 1}</td><td>${w.name}</td><td><b>${w.red_minutes}</b></td>
-      <td>${w.yellow_minutes}</td><td>${w.avg_speed} km/h</td></tr>`).join("");
+    "<tr><th>#</th><th>Road</th><th class='num'>Congested</th><th class='num'>Building</th><th class='num'>Avg speed</th></tr>" +
+    s.worst_roads.map((w, i) => `<tr><td>${i + 1}</td><td><b>${esc(w.name)}</b></td><td class="num"><b>${w.red_minutes} min</b></td>
+      <td class="num">${w.yellow_minutes} min</td><td class="num">${num(w.avg_speed, " km/h")}</td></tr>`).join("");
 
   const heatCard = document.getElementById("heatCard");
   heatCard.style.display = s.heatmap ? "block" : "none";
   if (s.heatmap) {
     const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-    let html = "<tr><th></th>" + [...Array(24).keys()].map(h => `<th>${h}</th>`).join("") + "</tr>";
+    let html = "<tr><th></th>" + [...Array(24).keys()].map(h => `<th>${h % 3 ? "" : h}</th>`).join("") + "</tr>";
     days.forEach((d, wd) => {
       html += `<tr><th>${d}</th>` + [...Array(24).keys()].map(h => {
         const cell = s.heatmap.find(x => x.weekday === wd && x.hour === h);
-        return cell ? `<td style="background:${heatColor(cell.level)}" title="${cell.level}">&nbsp;</td>` : "<td></td>";
+        return cell ? `<td style="background:${heatColor(cell.level)}" title="${d} ${h}:00 · level ${cell.level}"></td>` : "<td></td>";
       }).join("") + "</tr>";
     });
     document.getElementById("heat").innerHTML = html;
@@ -86,8 +100,9 @@ async function load(period) {
   const causes = s.alerts.by_cause;
   if (window.Chart) causeChart = new Chart(document.getElementById("causeChart"), {
     type: "bar",
-    data: {labels: Object.keys(causes), datasets: [{label: "Alerts", data: Object.values(causes), backgroundColor: "#5b7db8"}]},
-    options: {indexAxis: "y", plugins: {legend: {display: false}}, scales: {x: {beginAtZero: true, ticks: {precision: 0}}}}
+    data: {labels: Object.keys(causes), datasets: [{label: "Alerts", data: Object.values(causes), backgroundColor: "#1d4a7a", borderRadius: 2}]},
+    options: {indexAxis: "y", plugins: {legend: {display: false}},
+              scales: {x: {beginAtZero: true, ticks: {precision: 0}, grid: {color: "#eef1f5"}}, y: {grid: {display: false}}}}
   });
 }
 load("day");

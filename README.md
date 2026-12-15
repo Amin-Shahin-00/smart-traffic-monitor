@@ -290,9 +290,8 @@ likely to happen *before* anybody gets hurt, which makes them good places for pa
   Plates and faces stay blurred. At most 4 messages per minute per camera.
 * **Dashboard `/officer`:** the *Dangerous driving & crash risk* list, plus a pop-up with sound for serious events.
   In the *All cameras* table: the fastest vehicle now and the number of risky events in the last hour.
-* **"📹 View camera":** every car has a box with its **speed**. A car with a warning gets an orange or red box, the
-  warning word and its path. Under the video is a ***Vehicles right now*** table (color, type, speed, warnings),
-  fastest first.
+* **"Live view":** every car has a box with its **speed**. A car with a warning gets an orange or red box, the
+  warning word and its path. Under the video is a ***Vehicles in view*** table (color, type, speed, warnings).
 
 **Try it without a real crash (simulated):**
 ```powershell
@@ -302,6 +301,18 @@ python tools/demo.py                            # CAM03 "Queen Rania St" is now 
 On CAM03, a car speeds every 150 s, a car weaves, a car brakes hard and is nearly hit, then a rear-end crash happens,
 and then a wrong-way driver appears. The cars go through the same rules as real video (only YOLO is replaced), and
 everything is marked SIMULATED.
+
+**3D street video for CAM03 (optional, about 1 hour):** the live view can show a realistic 3D street (Amman-style
+limestone buildings, sun and shadows, brake and hazard lights) instead of the flat bird's-eye drawing:
+```powershell
+winget install BlenderFoundation.Blender             # once; the signed installer works with Smart App Control
+.venv\Scripts\python.exe tools\render_cam03.py --preview 1100   # one test picture -> clips\cam03_preview.jpg
+.venv\Scripts\python.exe tools\render_cam03.py                  # all 1875 pictures -> clips\cam03_render.mp4
+```
+Blender renders the **same** script the simulator runs and writes each car's box per picture
+(`clips/cam03_boxes.json`), so the boxes match the video exactly. A stopped render continues where it ended.
+`simulate_driving.py` uses the video automatically when it exists (`--flat` = old drawing). It is a render of a
+simulation: never use it as research data.
 
 **Set it up for a real camera** (in its `sites/*.yaml`):
 ```yaml

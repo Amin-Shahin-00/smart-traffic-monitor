@@ -28,9 +28,15 @@ from traffic import storage                                        # noqa: E402
 from traffic.config import load_config                             # noqa: E402
 from traffic.congestion import LEVEL                               # noqa: E402
 from traffic.predictor import local_times                          # noqa: E402
-from traffic.routing import suggest_route                          # noqa: E402
+from traffic.routing import segment_coords, suggest_route          # noqa: E402
 
 cfg = load_config()
+SHAPES = Path(__file__).resolve().parent.parent / "road_shapes.json"   # street paths, tools/fetch_road_shapes.py
+if SHAPES.exists():
+    _net = cfg["road_network"]
+    _net["shapes"] = json.loads(SHAPES.read_text(encoding="utf-8"))
+    for _e in _net["edges"]:    # real road length instead of the straight-line guess in config.yaml
+        _e["km"] = _net["shapes"].get(f"{_e['from']}-{_e['to']}", {}).get("km", _e["km"])
 DB = cfg["database"]
 SNAPS = cfg["snapshot_dir"]
 MODEL_PATH = Path(__file__).resolve().parent.parent / "models" / "jam_predictor.joblib"
@@ -47,7 +53,8 @@ def web_libraries():
     """Use the downloaded copy of a library if it exists (works offline), else the internet copy."""
     def lib(name):
         return f"/static/vendor/{name}" if (VENDOR / name).exists() else CDN[name]
-    return {"lib": lib}
+    # Google base map needs a Map Tiles API key (.env GOOGLE_MAPS_API_KEY); without it the map uses OpenStreetMap
+    return {"lib": lib, "google_maps_key": os.environ.get("GOOGLE_MAPS_API_KEY", "")}
 
 
 # ---------------------------------------------------------------- security
@@ -113,11 +120,12 @@ def camera_statuses():
             status = "OFFLINE"
         problem = s.get("problem_since")
         cam = {k: v for k, v in cam.items() if k != "stream_url"}   # never send stream addresses to browsers
-        out.append({**cam, "status": status, "vehicles": s.get("vehicles"),
+        live = (lambda key: None) if offline else s.get     # an offline camera's last numbers are stale
+        out.append({**cam, "status": status, "vehicles": live("vehicles"),
                     "has_live": bool(stream_source(cam["id"], s)) and status != "OFFLINE",
-                    "avg_speed": s.get("avg_speed"), "occupancy": s.get("occupancy"),
-                    "cause": s.get("cause"), "condition": s.get("condition"),
-                    "emergency": bool(s.get("emergency")), "light_mode": s.get("light_mode"),
+                    "avg_speed": live("avg_speed"), "occupancy": live("occupancy"),
+                    "cause": live("cause"), "condition": live("condition"),
+                    "emergency": bool(live("emergency")), "light_mode": live("light_mode"),
                     "updated": s.get("ts"),
                     "problem_duration_s": (now - problem) if (problem and status in ("YELLOW", "RED"))
                     else None,
@@ -185,14 +193,14 @@ def live(camera_id):
 @app.route("/api/alerts")
 @officer_only
 def api_alerts():
-    return jsonify(storage.recent_alerts(DB, int(request.args.get("limit", 50))))
+    return jsonify(storage.recent_alerts(DB, request.args.get("limit", 50, type=int)))
 
 
 @app.route("/api/incidents")
 @officer_only
 def api_incidents():
     """Per-vehicle events: crash, near miss, weaving, wrong way, speeding, harsh braking."""
-    return jsonify(storage.recent_incidents(DB, int(request.args.get("limit", 50))))
+    return jsonify(storage.recent_incidents(DB, request.args.get("limit", 50, type=int)))
 
 
 @app.route("/snapshots/<path:name>")
@@ -206,8 +214,7 @@ def api_network():
     statuses = {c["id"]: c["status"] for c in camera_statuses()}
     net = cfg["road_network"]
     edges = [{**e, "status": statuses.get(e["camera"]),
-              "coords": [[net["nodes"][e["from"]]["lat"], net["nodes"][e["from"]]["lon"]],
-                         [net["nodes"][e["to"]]["lat"], net["nodes"][e["to"]]["lon"]]]}
+              "coords": segment_coords(net, e["from"], e["to"])}
              for e in net["edges"]]
     return jsonify({"nodes": net["nodes"], "edges": edges})
 
@@ -217,6 +224,11 @@ def api_route():
     statuses = {c["id"]: c["status"] for c in camera_statuses()}
     return jsonify(suggest_route(cfg["road_network"], statuses,
                                  request.args.get("from", "A"), request.args.get("to", "C")))
+
+
+def rounded(x, digits=1):
+    """None instead of NaN (a camera that saw no vehicles has no speed) - NaN is not valid JSON."""
+    return None if pd.isna(x) else round(float(x), digits)
 
 
 @app.route("/api/stats")
@@ -243,12 +255,12 @@ def api_stats():
         worst.append({"camera_id": cam_id, "name": names.get(cam_id, cam_id),
                       "red_minutes": round(g.loc[g.status == "RED", "dt"].sum() / 60, 1),
                       "yellow_minutes": round(g.loc[g.status == "YELLOW", "dt"].sum() / 60, 1),
-                      "avg_speed": round(float(g["avg_speed"].mean()), 1),
-                      "avg_occupancy": round(float(g["occupancy"].mean()), 1)})
+                      "avg_speed": rounded(g["avg_speed"].mean()),
+                      "avg_occupancy": rounded(g["occupancy"].mean())})
     worst.sort(key=lambda w: -w["red_minutes"])
 
     by_hour = df.groupby("hour").agg(occupancy=("occupancy", "mean"), level=("level", "mean"))
-    hourly = [{"hour": int(h), "occupancy": round(float(r.occupancy), 1),
+    hourly = [{"hour": int(h), "occupancy": rounded(r.occupancy) or 0,
                "level": round(float(r.level), 2)} for h, r in by_hour.iterrows()]
     peaks = sorted(hourly, key=lambda h: -h["occupancy"])[:3]
 

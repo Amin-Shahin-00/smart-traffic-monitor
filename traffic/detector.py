@@ -8,6 +8,7 @@ How it works, step by step, for every video frame:
      -> that gives its speed.
   4. When a vehicle crosses the virtual "count line" we count it once.
 """
+import sys
 from collections import deque
 from dataclasses import dataclass, field
 
@@ -109,8 +110,43 @@ def _point_in_polygon(point, polygon):
     return inside
 
 
+def _lapjv_scipy(cost, extend_cost=True, cost_limit=float("inf"), return_cost=True):
+    """Same answer format as lap.lapjv, using SciPy: pairs costing more than cost_limit stay unmatched."""
+    import numpy as np
+    from scipy.optimize import linear_sum_assignment
+    cost = np.asarray(cost, dtype=float)
+    x, y = np.full(cost.shape[0], -1, int), np.full(cost.shape[1], -1, int)
+    total = 0.0
+    if cost.size:
+        for r, c in zip(*linear_sum_assignment(cost)):
+            if cost[r, c] <= cost_limit:
+                x[r], y[c] = c, r
+                total += cost[r, c]
+    return total, x, y
+
+
+def _work_around_blocked_dlls():
+    """Windows Smart App Control can block unsigned DLLs inside 'lap' (YOLO's tracker) and
+    'torchvision' (only its NMS is used). Give YOLO small stand-ins that do the same job."""
+    import types
+    try:
+        import lap  # noqa: F401
+    except ImportError:
+        sys.modules["lap"] = types.SimpleNamespace(__version__="scipy-fallback", lapjv=_lapjv_scipy)
+    try:
+        import torchvision  # noqa: F401
+    except Exception:          # a blocked DLL shows up as ImportError or RuntimeError here
+        for name in [m for m in sys.modules if m == "torchvision" or m.startswith("torchvision.")]:
+            del sys.modules[name]
+        from ultralytics.utils.nms import TorchNMS     # Ultralytics' own NMS, same result as torchvision's
+        stub = types.ModuleType("torchvision")
+        stub.ops = types.SimpleNamespace(nms=TorchNMS.nms)
+        sys.modules["torchvision"] = stub
+
+
 class VehicleDetector:
     def __init__(self, cfg):
+        _work_around_blocked_dlls()
         from ultralytics import YOLO  # imported here so the other modules work without it
 
         det = cfg["detection"]

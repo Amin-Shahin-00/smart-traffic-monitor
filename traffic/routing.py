@@ -48,11 +48,27 @@ def dijkstra(graph, start, end, weight="minutes"):
     return None, None
 
 
+def segment_coords(network, a, b):
+    """[lat, lon] points from junction a to b along the real street (road_shapes.json),
+    or a straight line when no shape was downloaded (tools/fetch_road_shapes.py)."""
+    shapes = network.get("shapes", {})
+    if f"{a}-{b}" in shapes:
+        pts = shapes[f"{a}-{b}"]["points"]
+    elif f"{b}-{a}" in shapes:
+        pts = shapes[f"{b}-{a}"]["points"][::-1]
+    else:
+        pts = []
+    node = lambda n: [network["nodes"][n]["lat"], network["nodes"][n]["lon"]]
+    return [node(a), *pts, node(b)]
+
+
 def _describe(network, path, segs):
+    coords = [p for a, b in zip(path, path[1:]) for p in segment_coords(network, a, b)]
     return {
         "nodes": path,
         "names": [network["nodes"][n]["name"] for n in path],
-        "coords": [[network["nodes"][n]["lat"], network["nodes"][n]["lon"]] for n in path],
+        "coords": coords or [[network["nodes"][path[0]]["lat"], network["nodes"][path[0]]["lon"]]],
+        "stops": [[network["nodes"][n]["lat"], network["nodes"][n]["lon"]] for n in path],
         "km": round(sum(s["km"] for s in segs), 2),
         "minutes": round(sum(s["minutes"] for s in segs), 1),
         "statuses": [s["status"] for s in segs],

@@ -19,7 +19,7 @@ from traffic.detector import TrackState                              # noqa: E40
 from traffic.emergency import count_toggles                          # noqa: E402
 from traffic.predictor import JamPredictor, hourly_table, synthetic_readings  # noqa: E402
 from traffic.privacy import anonymize                                # noqa: E402
-from traffic.routing import suggest_route                            # noqa: E402
+from traffic.routing import segment_coords, suggest_route            # noqa: E402
 from traffic.simulation import run_simulation                        # noqa: E402
 from traffic.speed import SpeedEstimator                             # noqa: E402
 from traffic.traffic_light import ADAPTIVE, EMERGENCY, FIXED, TrafficLightController, split_green  # noqa: E402
@@ -242,6 +242,16 @@ def test_route_avoids_red_road():
     statuses["CAM02"] = "RED"                       # block B-C
     jam = suggest_route(CFG["road_network"], statuses, "A", "C")
     assert jam["is_alternative"] and "RED" not in jam["suggested"]["statuses"]
+
+
+def test_route_follows_street_shape_both_ways():
+    net = {**CFG["road_network"], "shapes": {"A-B": {"km": 1.6, "points": [[1, 1], [2, 2]]}}}
+    a, b = net["nodes"]["A"], net["nodes"]["B"]
+    assert segment_coords(net, "A", "B") == [[a["lat"], a["lon"]], [1, 1], [2, 2], [b["lat"], b["lon"]]]
+    assert segment_coords(net, "B", "A")[1:3] == [[2, 2], [1, 1]]          # driven the other way
+    assert len(segment_coords(net, "B", "C")) == 2                           # no shape -> straight line
+    r = suggest_route(net, {}, "A", "B")
+    assert r["suggested"]["stops"] == [[a["lat"], a["lon"]], [b["lat"], b["lon"]]]
 
 
 def test_predictor_learns_rush_hour():

@@ -3,50 +3,132 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% block title %}Smart Traffic Monitor{% endblock %}</title>
+  <title>{% block title %}Traffic Management Center{% endblock %} · Amman</title>
   <link rel="stylesheet" href="{{ lib('leaflet.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
   <script src="{{ lib('leaflet.js') }}"></script>
   <script src="{{ lib('chart.umd.min.js') }}"></script>
 </head>
 <body>
+  <!-- line icons, used as <svg class="i"><use href="#i-name"/></svg> -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></symbol>
+    <symbol id="i-map" viewBox="0 0 24 24"><path d="M1 6v16l7-4 8 4 7-4V2l-7 4-8-4-7 4z"/><path d="M8 2v16M16 6v16"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M18 20V10M12 20V4M6 20v-6"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></symbol>
+    <symbol id="i-siren" viewBox="0 0 24 24"><path d="M7 18v-6a5 5 0 0 1 10 0v6M5 21h14v-3H5zM12 2v2M4.2 5.2l1.4 1.4M19.8 5.2l-1.4 1.4"/></symbol>
+    <symbol id="i-route" viewBox="0 0 24 24"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></symbol>
+  </svg>
+  <div class="flag-strip"></div>
   <header>
-    <div class="brand"><span class="dot g"></span><span class="dot y"></span><span class="dot r"></span>
-      Smart Traffic Monitor</div>
-    <nav>
-      <a href="/officer" class="{{ 'active' if page=='officer' }}">Officer</a>
-      <a href="/public" class="{{ 'active' if page=='public' }}">Drivers</a>
-      <a href="/stats" class="{{ 'active' if page=='stats' }}">Statistics</a>
-    </nav>
+    <div class="header-in">
+      <a class="brand" href="/officer">
+        <!-- generic emblem (not an official crest) -->
+        <svg class="emblem" viewBox="0 0 64 64" aria-hidden="true">
+          <defs>
+            <linearGradient id="em-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#245a91"/><stop offset="1" stop-color="#0b2240"/></linearGradient>
+            <linearGradient id="em-gold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f0d488"/><stop offset=".5" stop-color="#c9a54a"/><stop offset="1" stop-color="#9c7a2c"/></linearGradient>
+            <clipPath id="em-clip"><path d="M32 8l19 6.5V30c0 13-9 21.5-19 25.5C22 51.5 13 43 13 30V14.5z"/></clipPath>
+          </defs>
+          <path d="M32 3l24 8v19c0 16-11 26-24 31C19 56 8 46 8 30V11z" fill="url(#em-fill)" stroke="url(#em-gold)" stroke-width="2.6" stroke-linejoin="round"/>
+          <g clip-path="url(#em-clip)">
+            <path d="M29 31h6l14 26H15z" fill="#0c1a2b"/>
+            <path d="M29 31L15 57M35 31l14 26" stroke="#e8edf3" stroke-width="1.2" opacity=".85"/>
+            <path d="M32 33v24" stroke="#f0d488" stroke-width="1.6" stroke-dasharray="3 3"/>
+          </g>
+          <path d="M32 8l19 6.5V30c0 13-9 21.5-19 25.5C22 51.5 13 43 13 30V14.5z" fill="none" stroke="#f0d488" stroke-width=".8" opacity=".5"/>
+          <rect x="19" y="16" width="26" height="10" rx="5" fill="#0c1a2b" stroke="url(#em-gold)" stroke-width="1"/>
+          <circle cx="25" cy="21" r="2.7" fill="#ef5350"/><circle cx="32" cy="21" r="2.7" fill="#f2b33d"/><circle cx="39" cy="21" r="2.7" fill="#3fc380"/>
+        </svg>
+        <div>
+          <div class="brand-title">Traffic Management Center</div>
+          <div class="brand-sub"><span lang="ar" dir="rtl">مركز إدارة حركة المرور</span> · Amman</div>
+        </div>
+      </a>
+      <nav>
+        <a href="/officer" class="{{ 'active' if page=='officer' }}"><svg class="i"><use href="#i-grid"/></svg>Operations</a>
+        <a href="/public" class="{{ 'active' if page=='public' }}"><svg class="i"><use href="#i-route"/></svg>Road status</a>
+        <a href="/stats" class="{{ 'active' if page=='stats' }}"><svg class="i"><use href="#i-chart"/></svg>Reports</a>
+      </nav>
+      <div class="header-meta">
+        <span class="proto" title="Student prototype - not an official government service">Prototype</span>
+        <div><div class="clock" id="clock">--:--:--</div><div id="today"></div></div>
+      </div>
+    </div>
   </header>
+  <div class="page-head"><div class="page-head-in">{% block head %}{% endblock %}</div></div>
   <main>{% block content %}{% endblock %}</main>
+  <footer><div class="footer-in">
+    <span>Smart Traffic Monitoring System · prototype for public-sector use. Not an official government service.</span>
+    <span>Faces and number plates are blurred on the device. No video is stored.</span>
+  </div></footer>
   <script>
     // Shared helpers used by all pages
-    const COLORS = {GREEN: "#1f9d55", YELLOW: "#e0a800", RED: "#d93025", OFFLINE: "#8a8f98"};
+    const COLORS = {GREEN: "#18794e", YELLOW: "#b7791f", RED: "#c53030", OFFLINE: "#8a94a3"};
+    const STATUS_TEXT = {GREEN: "Free flow", YELLOW: "Building", RED: "Congested", OFFLINE: "Offline"};
     function color(status) { return COLORS[status] || COLORS.OFFLINE; }
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, ch => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch]));
+    }
+    function icon(name) { return `<svg class="i"><use href="#i-${name}"/></svg>`; }
     function fmtDuration(s) {
-      if (s == null) return "-";
+      if (s == null) return "–";
       s = Math.round(s);
       if (s < 60) return s + " s";
       const m = Math.floor(s / 60);
       if (m < 60) return m + " min " + (s % 60) + " s";
       return Math.floor(m / 60) + " h " + (m % 60) + " min";
     }
-    function badge(status) {
-      return `<span class="badge" style="background:${color(status)}">${status || "OFFLINE"}</span>`;
+    function num(v, unit = "", digits = 0) { return v == null ? "–" : v.toFixed(digits) + unit; }
+    function badge(status, text) {
+      const s = COLORS[status] ? status : "OFFLINE";
+      return `<span class="badge ${s}">${text || STATUS_TEXT[s]}</span>`;
     }
     function makeMap(id) {
       // If the map library could not load (no internet), show a note but keep the rest of the page working
       if (!window.L) {
-        document.getElementById(id).innerHTML = "<p class='muted' style='padding:20px'>Map library not loaded " +
+        document.getElementById(id).innerHTML = "<p class='empty'>Map library not loaded " +
           "(no internet). Run <code>python tools/download_web_libs.py</code> once to work offline.</p>";
         return null;
       }
       const map = L.map(id).setView([32.016, 35.876], 14);
-      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
-        {maxZoom: 19, attribution: "&copy; OpenStreetMap"}).addTo(map);
+      const osm = () => L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+        {maxZoom: 19, attribution: "&copy; OpenStreetMap contributors", className: "muted-tiles"}).addTo(map);
+      if (!GMAPS_KEY) { osm(); return map; }
+      googleSession().then(s => L.tileLayer(
+          `https://tile.googleapis.com/v1/2dtiles/{z}/{x}/{y}?session=${s}&key=${GMAPS_KEY}`,
+          {maxZoom: 21, attribution: "Map data &copy; Google"}).addTo(map))
+        .catch(osm);   // bad key or no internet -> OpenStreetMap
       return map;
     }
+    const GMAPS_KEY = {{ google_maps_key|tojson }};
+    let gSession;
+    function googleSession() {   // one Map Tiles session per page, shared by all maps
+      gSession = gSession || fetch(`https://tile.googleapis.com/v1/createSession?key=${GMAPS_KEY}`, {
+          method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({mapType: "roadmap", language: "en-US", region: "JO"})})
+        .then(r => r.ok ? r.json() : Promise.reject(r.status)).then(j => j.session);
+      return gSession;
+    }
+    // Opens the same route in Google Maps (driving directions through each point)
+    function googleMapsLink(coords) {
+      const p = c => `${c[0]},${c[1]}`;
+      const mid = coords.slice(1, -1).slice(0, 9);   // Google allows up to 9 waypoints in a link
+      return "https://www.google.com/maps/dir/?api=1&travelmode=driving" +
+        `&origin=${p(coords[0])}&destination=${p(coords[coords.length - 1])}` +
+        (mid.length ? "&waypoints=" + encodeURIComponent(mid.map(p).join("|")) : "");
+    }
+    function tick() {
+      const d = new Date();
+      document.getElementById("clock").textContent = d.toLocaleTimeString("en-GB");
+      document.getElementById("today").textContent = d.toLocaleDateString("en-GB", {weekday: "short", day: "numeric", month: "short", year: "numeric"});
+    }
+    tick(); setInterval(tick, 1000);
   </script>
   {% block scripts %}{% endblock %}
 </body>

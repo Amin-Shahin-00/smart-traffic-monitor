@@ -3,9 +3,12 @@
     python tools/simulate_driving.py --camera CAM03 --stream-port 8083
     python tools/simulate_driving.py --camera CAM03 --stream-port 8083 --telegram   # also send to Telegram
     python tools/simulate_driving.py --check        # run one full script fast, print what was found
+    python tools/simulate_driving.py --export clips/cam03_traj.json   # car paths for tools/render_cam03.py
 
-Real test videos rarely contain a crash or a drunk driver, so this tool draws a
-bird's-eye view of a 2-lane one-way road and drives fake cars on it. Normal
+Real test videos rarely contain a crash or a drunk driver, so this tool drives
+scripted cars on a 2-lane one-way road. If clips/cam03_render.mp4 + cam03_boxes.json
+exist (a realistic 3D street rendered by tools/render_cam03.py from the SAME script),
+the live view shows that video; otherwise it draws a simple bird's-eye view. Normal
 traffic uses the right lane. This script repeats every 150 s in the fast lane:
 
     0:10  a car drives 105 km/h in a 60 km/h zone               -> SPEEDING (police alert)
@@ -20,6 +23,7 @@ the alert messages and pictures, and the dashboard. Everything is marked
 SIMULATED. Never use simulated data as research results.
 """
 import argparse
+import json
 import math
 import random
 import sys
@@ -48,6 +52,8 @@ SCALE = W / ROAD_LEN          # pixels per meter
 ROAD_TOP = 140                # pixel row of the road's left edge
 FAST_LANE, SLOW_LANE = 1.75, 5.25   # lane centres, meters across the road
 SCENES = [(10, "speeding"), (30, "weaving"), (55, "near_miss"), (80, "crash"), (120, "wrong_way")]
+CLIPS = Path(__file__).resolve().parent.parent / "clips"
+RENDER_VIDEO, RENDER_BOXES = CLIPS / "cam03_render.mp4", CLIPS / "cam03_boxes.json"
 PALETTE = {"white": (235, 235, 235), "silver": (175, 175, 175), "black": (40, 40, 40), "red": (45, 45, 190),
            "blue": (170, 85, 35), "taxi": (40, 200, 235), "green": (60, 130, 50)}
 
@@ -60,7 +66,7 @@ class SimCar:
     def __init__(self, tid, cls, x, y, v, color, role, **extra):
         self.tid, self.cls, self.x, self.y, self.v = tid, cls, x, y, v
         self.length, self.width = VEHICLE_SIZE[cls]
-        self.color, self.role = PALETTE[color], role
+        self.color, self.color_name, self.role = PALETTE[color], color, role
         self.desired = abs(v)
         self.track = None
         self.brake_start = self.slow_since = self.crash_time = None
@@ -75,10 +81,11 @@ class SimCar:
 class World:
     """Moves the cars. Normal traffic keeps a safe distance; the scripted cars don't."""
 
-    def __init__(self, seed=None):
+    def __init__(self, seed=None, first_id=1):
         self.rng = random.Random(seed)
         self.noise = np.random.default_rng(seed)
-        self.cars, self.next_id, self.passed = [], 1, 0
+        self.first_id = first_id     # each script cycle gets new track ids; car.tid - first_id is the same every cycle
+        self.cars, self.next_id, self.passed = [], first_id, 0
         self.fired, self.next_gap = set(), 30.0
 
     def add(self, cls, x, y, v, color, role="traffic", **extra):
@@ -183,14 +190,15 @@ class World:
                 keep.append(car)
         self.cars = keep
 
-    def visible_tracks(self, t):
-        """What the camera 'sees': the same TrackState objects YOLO + the tracker would make."""
+    def visible_tracks(self, t, boxes=None):
+        """What the camera 'sees': the same TrackState objects YOLO + the tracker would make.
+        boxes = {local id: box} from the 3D render (None = bird's-eye drawing)."""
         out = []
         for car in self.cars:
-            if not -3 <= car.y <= ROAD_LEN + 3:
+            box = car.bbox() if boxes is None else boxes.get(str(car.tid - self.first_id))
+            if box is None or (boxes is None and not -3 <= car.y <= ROAD_LEN + 3):
                 car.track = None
                 continue
-            box = car.bbox()
             if car.track is None:
                 car.track = TrackState(car.tid, car.cls, box, first_seen=t, last_seen=t)
             tr = car.track
@@ -222,15 +230,55 @@ def render(world):
     return img
 
 
-def sim_config(camera_id):
+class RenderedVideo:
+    """The 3D street video from tools/render_cam03.py: frame k shows the script at k * DT,
+    and boxes(k) are the cars' outlines in that frame (projected from the 3D scene)."""
+
+    def __init__(self):
+        meta = json.loads(RENDER_BOXES.read_text(encoding="utf-8"))
+        self.width, self.height, self.road, self.frames = meta["width"], meta["height"], meta["road"], meta["frames"]
+        self.cap, self.img = None, None
+
+    def frame(self, k):
+        """Called once per step, in order (k = 0 starts the video again)."""
+        if k == 0 or self.cap is None:
+            if self.cap is not None:
+                self.cap.release()
+            self.cap = cv2.VideoCapture(str(RENDER_VIDEO))
+        ok, img = self.cap.read()
+        if ok:
+            self.img = img
+        return self.img.copy()             # last frame again if the video is a little short
+
+    def boxes(self, k):
+        return self.frames[min(k, len(self.frames) - 1)]
+
+
+def export_trajectories(path):
+    """One script cycle, every step: [local id, type, color, x, y, speed m/s, crashed] per car."""
+    world = World(seed=1)
+    frames = []
+    for k in range(int(round(CYCLE / DT))):
+        world.step(k * DT)
+        frames.append([[c.tid - world.first_id, c.cls, c.color_name, round(c.x, 3), round(c.y, 3),
+                        round(c.v, 3), c.crash_time is not None] for c in world.cars])
+    Path(path).write_text(json.dumps({"dt": DT, "road_length": ROAD_LEN, "lane_width": 3.5,
+                                      "vehicle_size": VEHICLE_SIZE, "frames": frames}), encoding="utf-8")
+    print(f"wrote {len(frames)} steps to {path}")
+
+
+def sim_config(camera_id, video=None):
     cfg = load_config()
-    road = [[0, ROAD_TOP], [W, ROAD_TOP], [W, int(ROAD_TOP + 7 * SCALE)], [0, int(ROAD_TOP + 7 * SCALE)]]
+    if video:
+        road, width = video.road, video.width
+    else:
+        road, width = [[0, ROAD_TOP], [W, ROAD_TOP], [W, int(ROAD_TOP + 7 * SCALE)], [0, int(ROAD_TOP + 7 * SCALE)]], W
     cfg["congestion"].update(road_polygon=road, count_line=None)
     cfg["behavior"].update(wrong_way_direction=[0, 1],
                            direction_names={"+y": "eastbound (with the traffic)",
                                             "-y": "westbound (AGAINST the traffic)"})
-    # The pictures are drawings - there are no real faces or plates to blur or shrink away
-    cfg["privacy"].update(blur_faces=False, blur_plates=False, snapshot_max_width=W)
+    # The pictures are drawings/renders - there are no real faces or plates to blur or shrink away
+    cfg["privacy"].update(blur_faces=False, blur_plates=False, snapshot_max_width=width)
     return cfg, camera_info(cfg, camera_id)
 
 
@@ -241,11 +289,17 @@ def main():
     ap.add_argument("--telegram", action="store_true", help="also send the police alerts to Telegram")
     ap.add_argument("--check", action="store_true",
                     help="run one full script as fast as possible (no dashboard), print the incidents")
+    ap.add_argument("--export", metavar="JSON", help="write one script cycle of car paths (for render_cam03.py)")
+    ap.add_argument("--flat", action="store_true", help="bird's-eye drawing even if the 3D video exists")
     args = ap.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
+    if args.export:
+        export_trajectories(args.export)
+        return
 
-    cfg, cam = sim_config(args.camera)
+    video = RenderedVideo() if not args.flat and RENDER_VIDEO.exists() and RENDER_BOXES.exists() else None
+    cfg, cam = sim_config(args.camera, video)
     world = World(seed=1)
     behavior = BehaviorMonitor(cfg["behavior"], cfg["causes"]["stopped_speed_kmh"])
 
@@ -266,7 +320,8 @@ def main():
     notifier = IncidentNotifier(cfg, cam, reporter, telegram, note="SIMULATED",
                                 live_url=f"{dashboard_url}/officer?camera={cam['id']}")
     congestion = CongestionMonitor(cfg["congestion"])
-    shape_only = np.empty((H, W, 3), np.uint8)
+    shape_only = np.empty((video.height, video.width, 3) if video else (H, W, 3), np.uint8)
+    steps_per_cycle = int(round(CYCLE / DT))
     stream, stream_url = None, None
     if args.stream_port:
         stream = LiveStream(args.stream_port, "127.0.0.1").start()
@@ -275,21 +330,27 @@ def main():
     status, values = GREEN, {"occupancy": 0.0, "avg_speed": None, "n_vehicles": 0, "rising": False}
     last_report, last_cong, step = -1e9, -1e9, 0
     start = time.time()
-    print(f"Simulated dangerous-driving camera running as {cam['name']} ({cam['id']}). "
+    print(f"Simulated dangerous-driving camera running as {cam['name']} ({cam['id']}), "
+          f"{'3D street video' if video else 'bird-eye drawing'}. "
           f"Scenes every {CYCLE} s: " + ", ".join(f"{s}s {n}" for s, n in SCENES) + ". Ctrl+C to stop.")
     try:
         while True:
             t = step * DT
+            cycle, k = divmod(step, steps_per_cycle)
             step += 1
+            if k == 0 and cycle:
+                # replay the same script (so it matches the video) with new track ids
+                world = World(seed=1, first_id=1 + cycle * 10000)
             ahead = start + t - time.time()
             if ahead > 0:
                 time.sleep(ahead)
-            world.step(t)
-            vehicles = world.visible_tracks(t)
+            world.step(k * DT)
+            img = video.frame(k) if video else None      # read every step: the video plays in order
+            vehicles = world.visible_tracks(t, video.boxes(k) if video else None)
             incidents = behavior.update(vehicles, [], t)
             report_due = t - last_report >= cfg["server"]["report_every_seconds"]
             watching = stream is not None and stream.viewers > 0
-            frame = render(world) if (incidents or report_due or watching) else None
+            frame = (img if video else render(world)) if (incidents or report_due or watching) else None
             result = {"vehicles": vehicles, "vehicle_boxes": [v.bbox for v in vehicles], "persons": [],
                       "total_count": world.passed, "n_vehicles": len(vehicles)}
             for inc in incidents:
