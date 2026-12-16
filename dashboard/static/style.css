@@ -189,6 +189,10 @@ td.num { white-space: nowrap; }
            margin-right: 6px; vertical-align: 1px; }
 .ofc-dot.busy { background: #1a73e8; }
 .ofc-actions { display: flex; flex-direction: column; gap: 6px; align-items: stretch; }
+.ofc-marker { width: 30px; height: 30px; border-radius: 50%; background: #fff; border: 2.5px solid var(--st-green);
+              display: grid; place-items: center; font-size: 17px; line-height: 1;
+              box-shadow: 0 2px 6px rgba(12, 26, 43, .35); }
+.ofc-marker.busy { border-color: #1a73e8; }
 .ofc-chip { display: inline-block; background: #e8f0fd; color: #174ea6; border-radius: 10px; padding: 1px 8px;
             font-size: 12px; font-weight: 600; white-space: nowrap; margin: 1px 0; }
 td.row-actions { white-space: nowrap; }

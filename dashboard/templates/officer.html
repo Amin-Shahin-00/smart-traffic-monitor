@@ -448,9 +448,16 @@ async function refreshOfficers() {
   if (map) officers.forEach(o => {
     const cam = o.assignment && cams.find(c => c.id === o.assignment.camera_id);
     const pos = cam ? [cam.lat + 0.0006, cam.lon + 0.0006] : [o.lat, o.lon];
+    // officer emoji in a small round badge: green ring = available, blue ring = sent to a road
+    const iconFor = busy => L.divIcon({className: "", iconSize: [30, 30], iconAnchor: [15, 15],
+      html: `<div class="ofc-marker ${busy ? "busy" : ""}" aria-hidden="true">👮</div>`});
     if (!officerMarkers[o.id]) {
-      officerMarkers[o.id] = L.circleMarker(pos, {radius: 6, weight: 2, color: "#fff", fillColor: "#1a73e8", fillOpacity: 1})
-        .addTo(map);
+      officerMarkers[o.id] = L.marker(pos, {icon: iconFor(!!cam), keyboard: false}).addTo(map);
+      officerMarkers[o.id]._busy = !!cam;
+    }
+    if (officerMarkers[o.id]._busy !== !!cam) {      // only swap the icon when the status changes
+      officerMarkers[o.id].setIcon(iconFor(!!cam));
+      officerMarkers[o.id]._busy = !!cam;
     }
     officerMarkers[o.id].setLatLng(pos).bindTooltip(`${esc(officerName(o))}${cam ? " → " + esc(cam.name) : " · available"}`);
     if (officerLines[o.id]) { officerLines[o.id].remove(); delete officerLines[o.id]; }
