@@ -17,7 +17,7 @@ It starts:
 Press Ctrl+C in this window to stop everything.
 
 For judges:  python tools/demo.py --tour   opens the browser with the guided demo tour
-(12 steps across the three pages; Right arrow / clicker = next). The "Demo tour"
+(14 steps across the three pages; Right arrow / clicker = next). The "Demo tour"
 button in the header starts it too.
 """
 import subprocess

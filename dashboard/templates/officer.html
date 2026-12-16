@@ -38,6 +38,14 @@
       <div class="card-head"><h2><svg class="i"><use href="#i-clock"/></svg>Active problems <span class="count" id="activeCount">0</span></h2></div>
       <div class="table-wrap"><table id="active"></table></div>
     </div>
+    <div class="card" id="officersCard">
+      <div class="card-head">
+        <h2><svg class="i"><use href="#i-users"/></svg>Officers on duty <span class="count" id="officerCount">0</span></h2>
+        <span class="sub" id="officerSummary"></span>
+      </div>
+      <div id="officers" class="officer-list"></div>
+      <div class="card-note">Demo roster: fictional officers. Use the camera button on a card to add a real photo.</div>
+    </div>
     <div class="card">
       <div class="card-head">
         <h2><svg class="i"><use href="#i-alert"/></svg>Dangerous driving and crash risk</h2>
@@ -81,6 +89,32 @@
     </div>
   </div>
 </div>
+
+<!-- Assign an officer to a road -->
+<div id="assignModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="assignTitle" onclick="if (event.target === this) closeAssign()">
+  <div class="modal-box assign-box">
+    <div class="modal-head">
+      <div id="assignTitle" class="modal-title">Assign an officer</div>
+      <button class="btn ghost sm" onclick="closeAssign()"><svg class="i"><use href="#i-x"/></svg>Close</button>
+    </div>
+    <div class="modal-content">
+      <label class="field">Road
+        <select id="assignCamera" onchange="renderAssignList()"></select>
+      </label>
+      <div class="modal-sub"><span>Officer</span><span class="sub">nearest first · free officers on top</span></div>
+      <div id="assignList" class="assign-list" role="radiogroup" aria-label="Officer"></div>
+      <label class="field">Instructions for the officer (optional)
+        <input id="assignNote" maxlength="200" placeholder="e.g. clear the stopped car in the right lane">
+      </label>
+      <div class="assign-actions">
+        <span id="assignError" class="sub" role="alert"></span>
+        <button class="btn ghost" onclick="closeAssign()">Cancel</button>
+        <button class="btn" id="assignGo" onclick="doAssign()">Assign officer</button>
+      </div>
+    </div>
+  </div>
+</div>
+<input type="file" id="photoInput" accept="image/jpeg,image/png" hidden onchange="uploadPhoto(this)">
 
 <!-- Pop-up notices for new alerts -->
 <div id="toasts" aria-live="polite"></div>
@@ -185,7 +219,7 @@ function closeCamera() {
   openCamId = null;
   document.getElementById("camModal").classList.remove("open");
 }
-document.addEventListener("keydown", e => { if (e.key === "Escape") closeCamera(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape") { closeCamera(); closeAssign(); } });
 
 // ------------------------------------------------------------ pop-up notice for new alerts
 function beep(times = 1) {
@@ -273,16 +307,8 @@ async function refresh() {
       <td class="num">${c.incidents_1h ? `<b>${c.incidents_1h}</b>` : "–"}</td>
       <td class="sub">${esc(c.light_mode || "–")}</td><td>${viewBtn(c.id, true)}</td></tr>`).join("");
 
-  // 3) active problems (yellow + red), longest first
-  const active = cams.filter(c => c.status === "RED" || c.status === "YELLOW")
-                     .sort((a, b) => (b.problem_duration_s || 0) - (a.problem_duration_s || 0));
-  document.getElementById("activeCount").textContent = active.length;
-  document.getElementById("active").innerHTML = active.length
-    ? "<tr><th>Road</th><th>Status</th><th>Lasting</th><th>Likely cause</th><th></th></tr>" +
-      active.map(c => `<tr><td><b>${esc(c.name)}</b></td><td>${badge(c.status)}</td>
-        <td><b>${fmtDuration(c.problem_duration_s)}</b></td><td>${esc(c.cause || "–")}</td>
-        <td>${viewBtn(c.id, true)}</td></tr>`).join("")
-    : "<tr><td class='empty'>No traffic problems right now.</td></tr>";
+  // 3) active problems (yellow + red), longest first, with the officers sent there
+  renderActive();
 
   // 4) emergency banner
   const em = cams.filter(c => c.emergency);
@@ -292,6 +318,30 @@ async function refresh() {
     em.map(c => `${esc(c.name)} ${viewBtn(c.id, true)}`).join(" ") + "</div>" : "";
 
   if (openCamId) updateCamInfo();
+}
+
+// worst first: congested (red) before building (yellow), then the longest-lasting
+function problemsWorstFirst() {
+  return cams.filter(c => c.status === "RED" || c.status === "YELLOW")
+             .sort((a, b) => (b.status === "RED") - (a.status === "RED") || (b.problem_duration_s || 0) - (a.problem_duration_s || 0));
+}
+
+function renderActive() {
+  const active = problemsWorstFirst();
+  document.getElementById("activeCount").textContent = active.length;
+  document.getElementById("active").innerHTML = active.length
+    ? "<tr><th>Road</th><th>Status</th><th>Lasting</th><th>Likely cause</th><th></th></tr>" +
+      active.map(c => {
+        const sent = assignedTo(c.id);
+        return `<tr><td><b>${esc(c.name)}</b>
+          <div>${sent.length ? sent.map(o => `<span class="ofc-chip">${esc(officerName(o))}</span>`).join(" ")
+                             : `<span class="sub">No officer sent</span>`}</div></td>
+        <td>${badge(c.status)}</td>
+        <td><b>${fmtDuration(c.problem_duration_s)}</b></td><td>${esc(c.cause || "–")}</td>
+        <td class="row-actions"><button class="btn sm ${sent.length ? "ghost" : ""}" onclick="openAssign('${esc(c.id)}')">${icon("users")}Assign</button>
+          ${viewBtn(c.id, true)}</td></tr>`;
+      }).join("")
+    : "<tr><td class='empty'>No traffic problems right now.</td></tr>";
 }
 
 async function refreshAlerts() {
@@ -352,6 +402,132 @@ async function refreshIncidents() {
   if (openCamId) updateCamInfo();
 }
 
+// ------------------------------------------------------------ officers on duty + assigning them
+let officers = [], assignOfficerId = null, photoFor = null;
+const officerMarkers = {}, officerLines = {};
+function officerName(o) { return `${o.rank_short} ${o.name}`; }
+function kmBetween(a, b) {          // straight-line distance in km (haversine)
+  const r = Math.PI / 180, dLat = (b.lat - a.lat) * r, dLon = (b.lon - a.lon) * r;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLon / 2) ** 2;
+  return 12742 * Math.asin(Math.sqrt(h));
+}
+function etaText(km) { return `${km.toFixed(1)} km · ~${Math.max(1, Math.round(km * 1.4 / 30 * 60))} min`; }  // roads ~1.4x straight line, 30 km/h
+function sinceText(ts) { return fmtDuration(Date.now() / 1000 - ts); }
+function assignedTo(camId) { return officers.filter(o => o.assignment && o.assignment.camera_id === camId); }
+
+async function refreshOfficers() {
+  const res = await fetch("/api/officers");
+  if (!res.ok) return;
+  officers = await res.json();
+  const free = officers.filter(o => !o.assignment).length;
+  document.getElementById("officerCount").textContent = officers.length;
+  document.getElementById("officerSummary").textContent = `${free} available · ${officers.length - free} assigned`;
+  document.getElementById("officers").innerHTML = officers.map(o => {
+    const a = o.assignment;
+    const status = a
+      ? `<span class="ofc-dot busy"></span>Assigned to <b>${esc(a.camera_name)}</b> · ${sinceText(a.since)}${a.note ? `<div class="sub ofc-note">“${esc(a.note)}”</div>` : ""}`
+      : `<span class="ofc-dot"></span>Available`;
+    return `<div class="officer ${a ? "busy" : ""}">
+      <div class="ofc-photo-wrap">
+        <img class="ofc-photo" src="${esc(o.photo_url)}" alt="Photo of ${esc(officerName(o))}">
+        <button class="ofc-photo-btn" title="Upload a photo" aria-label="Upload a photo of ${esc(officerName(o))}" onclick="pickPhoto(${o.id})">${icon("upload")}</button>
+      </div>
+      <div class="ofc-main">
+        <div class="ofc-name">${esc(officerName(o))} <span class="sub" lang="ar" dir="rtl">${esc(o.name_ar || "")}</span></div>
+        <div class="sub">${esc(o.badge)} · ${esc(o.unit)} · Radio “${esc(o.call_sign)}”</div>
+        <div class="sub">${esc(o.vehicle)} · Shift ${esc(o.shift)}</div>
+        <div class="ofc-status">${status}</div>
+      </div>
+      <div class="ofc-actions">
+        <button class="btn sm ${a ? "ghost" : ""}" onclick="openAssign(null, ${o.id})">${a ? "Reassign" : "Assign"}</button>
+        ${a ? `<button class="btn ghost sm" onclick="clearOfficer(${o.id})">Mark free</button>` : ""}
+      </div></div>`;
+  }).join("") || "<p class='empty'>No officers on the roster.</p>";
+
+  // map: each officer's post, with a dashed line to the road they were sent to
+  if (map) officers.forEach(o => {
+    const cam = o.assignment && cams.find(c => c.id === o.assignment.camera_id);
+    const pos = cam ? [cam.lat + 0.0006, cam.lon + 0.0006] : [o.lat, o.lon];
+    if (!officerMarkers[o.id]) {
+      officerMarkers[o.id] = L.circleMarker(pos, {radius: 6, weight: 2, color: "#fff", fillColor: "#1a73e8", fillOpacity: 1})
+        .addTo(map);
+    }
+    officerMarkers[o.id].setLatLng(pos).bindTooltip(`${esc(officerName(o))}${cam ? " → " + esc(cam.name) : " · available"}`);
+    if (officerLines[o.id]) { officerLines[o.id].remove(); delete officerLines[o.id]; }
+    if (cam) officerLines[o.id] = L.polyline([[o.lat, o.lon], pos], {color: "#1a73e8", weight: 2, dashArray: "4 5"}).addTo(map);
+  });
+  renderActive();
+  if (document.getElementById("assignModal").classList.contains("open")) renderAssignList();
+}
+
+function openAssign(camId, officerId) {
+  // default road: the one asked for, else the longest-lasting problem, else the first camera
+  const worst = problemsWorstFirst()[0];
+  const chosen = camId || worst?.id || cams[0]?.id;
+  document.getElementById("assignCamera").innerHTML = cams.map(c =>
+    `<option value="${esc(c.id)}" ${c.id === chosen ? "selected" : ""}>${esc(c.name)} · ${STATUS_TEXT[c.status] || c.status}</option>`).join("");
+  assignOfficerId = officerId ?? null;
+  document.getElementById("assignNote").value = "";
+  document.getElementById("assignError").textContent = "";
+  document.getElementById("assignModal").classList.add("open");
+  renderAssignList();
+  document.getElementById("assignCamera").focus();
+}
+function closeAssign() { document.getElementById("assignModal").classList.remove("open"); }
+
+function renderAssignList() {
+  const cam = cams.find(c => c.id === document.getElementById("assignCamera").value);
+  if (!cam) return;
+  const rows = officers.map(o => ({o, km: kmBetween(o, cam)}))
+    .sort((a, b) => (!!a.o.assignment - !!b.o.assignment) || a.km - b.km);
+  if (assignOfficerId == null) assignOfficerId = rows.find(r => !r.o.assignment)?.o.id ?? rows[0]?.o.id;
+  document.getElementById("assignList").innerHTML = rows.map(({o, km}) => {
+    const a = o.assignment;
+    return `<label class="assign-row ${a ? "busy" : ""}">
+      <input type="radio" name="assignOfficer" value="${o.id}" ${o.id === assignOfficerId ? "checked" : ""}
+        onchange="assignOfficerId = ${o.id}">
+      <img class="ofc-photo sm" src="${esc(o.photo_url)}" alt="">
+      <span class="assign-who"><b>${esc(officerName(o))}</b>
+        <span class="sub">${esc(o.vehicle)} · ${a ? `busy at ${esc(a.camera_name)}` : "available"}</span></span>
+      <span class="assign-eta">${etaText(km)}</span></label>`;
+  }).join("");
+}
+
+async function doAssign() {
+  const camId = document.getElementById("assignCamera").value;
+  const o = officers.find(x => x.id === assignOfficerId);
+  const err = document.getElementById("assignError");
+  if (!o) { err.textContent = "Choose an officer."; return; }
+  const res = await fetch(`/api/officers/${o.id}/assign`, {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({camera_id: camId, note: document.getElementById("assignNote").value})});
+  if (!res.ok) { err.textContent = "Could not assign: " + ((await res.json().catch(() => ({}))).error || res.status); return; }
+  closeAssign();
+  showToast("", `<div class="toast-title"><span>Officer assigned</span></div>
+    <div>${esc(officerName(o))} (radio “${esc(o.call_sign)}”) is sent to <b>${esc(camName(camId))}</b>.</div>
+    <div class="toast-actions">${dismiss}</div>`, 8000);
+  refreshOfficers();
+}
+
+async function clearOfficer(id) {
+  await fetch(`/api/officers/${id}/clear`, {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+  refreshOfficers();
+}
+
+function pickPhoto(id) { photoFor = id; document.getElementById("photoInput").click(); }
+async function uploadPhoto(input) {
+  const file = input.files[0];
+  input.value = "";
+  if (!file || photoFor == null) return;
+  const form = new FormData();
+  form.append("photo", file);
+  const res = await fetch(`/api/officers/${photoFor}/photo`, {method: "POST", body: form});
+  if (!res.ok) {
+    showToast("orange", `<div class="toast-title"><span>Photo not saved</span></div>
+      <div class="sub">${esc((await res.json().catch(() => ({}))).error || "Upload failed")}</div><div class="toast-actions">${dismiss}</div>`, 8000);
+  }
+  refreshOfficers();
+}
+
 async function loadForecast() {
   const res = await fetch("/api/forecast");
   const box = document.getElementById("forecast");
@@ -372,6 +548,7 @@ async function loadForecast() {
 
 (async () => {
   await Promise.all([refresh(), refreshAlerts()]);
+  await refreshOfficers();
   await refreshIncidents();
   loadForecast();
   // Link from a Telegram alert:  /officer?camera=CAM02  -> open that camera straight away
@@ -380,6 +557,7 @@ async function loadForecast() {
 })();
 setInterval(refresh, 3000);        // live: update every 3 seconds
 setInterval(refreshAlerts, 5000);
+setInterval(refreshOfficers, 5000);
 setInterval(refreshIncidents, 2000);   // dangerous driving: check often, it is urgent
 </script>
 {% endblock %}

@@ -11,16 +11,21 @@
      text: "Green is free flow, yellow is building up, red is congested. The officer sees the whole area at once instead of waiting for a phone call."},
     {page: "/officer", target: "#cams", title: "Real AI on real street video",
      text: "Five cameras show real street video. University St North and South are analysed by YOLO live on this laptop: it finds each vehicle, follows it and measures its speed. Three more real videos were analysed the same way in advance and replay here. Queen Rania St is a 3D simulation for dangerous driving."},
-    {page: "/officer", action: () => window.openCamera && openCamera("CAM02"), target: ".modal-box",
+    {page: "/officer", action: () => window.openCamera && openCamera("CAM02"), target: "#camModal .modal-box",
      title: "What the camera sees",
      text: "The live view an officer can open. Every vehicle has a box, an ID and a speed. Faces and number plates are blurred on the device, and nothing is recorded."},
-    {page: "/officer", action: () => window.closeCamera && closeCamera(), target: "#active",
+    {page: "/officer", target: "#active",
      title: "Alerts only when a problem lasts",
      text: "A road is reported only after it stays congested, so normal red lights don't flood the officer. Each alert says how long it has lasted and the likely cause: accident, broken light, stopped car or heavy traffic. It is also sent to the officer's phone on Telegram."},
-    {page: "/officer", action: () => window.openCamera && openCamera("CAM03"), target: ".modal-box",
+    {page: "/officer", target: "#officersCard", title: "Officers on duty",
+     text: "Every officer on shift, with photo, rank, badge number, unit, radio call sign and vehicle. Green means available; blue means already sent to a road, with the instructions they were given."},
+    {page: "/officer", action: () => window.openAssign && openAssign(), target: "#assignModal .modal-box",
+     title: "Send the nearest officer",
+     text: "One click on Assign opens this window for the worst problem. Officers are listed nearest first, with the distance and driving time, free officers on top. The officer is marked as assigned on the map and in the problems list, and is marked free again when the road is clear."},
+    {page: "/officer", action: () => window.openCamera && openCamera("CAM03"), target: "#camModal .modal-box",
      title: "Dangerous driving",
      text: "Queen Rania St: a 3D street with scripted events. MASAR catches speeding, weaving, a near miss, a wrong-way driver and a possible crash, and reports each one with the car's colour and speed."},
-    {page: "/officer", action: () => window.closeCamera && closeCamera(), target: "#incidents",
+    {page: "/officer", target: "#incidents",
      title: "Police alerts, ranked by danger",
      text: "Urgent events such as a crash or a wrong-way driver come first, with a sound and a pop-up. Minor ones like harsh braking are logged for the reports."},
     {page: "/officer", target: "#forecast", title: "Officers placed before the jam",
@@ -60,7 +65,12 @@
   function show(i) {
     const s = STEPS[i];
     clear();
-    if (s.action) try { s.action(); } catch (e) { /* page not ready - the step still shows */ }
+    try {
+      // every step starts with no window open; then the step opens the one it needs
+      if (window.closeCamera) closeCamera();
+      if (window.closeAssign) closeAssign();
+      if (s.action) s.action();
+    } catch (e) { /* page not ready - the step still shows */ }
     // highlight the whole card the target sits in
     const t = s.target && document.querySelector(s.target);
     const box = t && (t.closest(".modal-box") || t.closest(".card") || t);
@@ -103,7 +113,7 @@
     if (i < 0 || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
     if (["ArrowRight", "PageDown", " "].includes(e.key)) { e.preventDefault(); go(i + 1); }
     else if (["ArrowLeft", "PageUp"].includes(e.key)) { e.preventDefault(); go(i - 1); }
-    else if (e.key === "Escape" && !document.querySelector(".modal.open, .modal[style*='flex']")) end();
+    else if (e.key === "Escape" && !document.querySelector(".modal.open")) end();
   });
 
   window.startTour = () => go(0);

@@ -256,9 +256,9 @@ laptop's CPU can't run five YOLO cameras at once. Make the recordings once (a fe
 really from. The two low, side-on cameras (North Beach, Adare) have the near-miss/crash rules switched off in
 their `sites/*.yaml`: overlapping cars in a sideways view gave false near misses.
 
-**Presenting to judges: guided demo tour.** `python tools/demo.py --tour` opens the dashboard with a 12-step tour
+**Presenting to judges: guided demo tour.** `python tools/demo.py --tour` opens the dashboard with a 14-step tour
 (or press **Demo tour** in the header). It walks through the overview, the map, real AI video, the live camera view,
-alerts, dangerous driving, the forecast, the smart traffic light video, the drivers' fastest route, the reports and
+alerts, the officers on duty and assigning the nearest one, dangerous driving, the forecast, the smart traffic light video, the drivers' fastest route, the reports and
 the cost. Next/Back buttons, or Right/Left arrow keys and a presentation clicker; Esc ends it. `?tour=5` in the address
 jumps to step 5. Start the demo about 3 minutes early: the two real-video cameras take a while to load.
 * When a road turns **yellow or red**, or an alert arrives, press **📹 View camera** to watch that camera live. The button is

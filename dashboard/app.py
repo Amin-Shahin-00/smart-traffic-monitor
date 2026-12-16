@@ -20,6 +20,8 @@ from datetime import date, timedelta
 from functools import wraps
 from pathlib import Path
 
+import cv2
+import numpy as np
 import pandas as pd
 from flask import Flask, Response, jsonify, redirect, render_template, request, send_from_directory
 
@@ -28,6 +30,7 @@ from traffic import storage                                        # noqa: E402
 from traffic.config import load_config                             # noqa: E402
 from traffic.congestion import LEVEL                               # noqa: E402
 from traffic.predictor import local_times                          # noqa: E402
+from traffic.officers import DEMO_OFFICERS, RANK_SHORT, avatar_svg  # noqa: E402
 from traffic.routing import segment_coords, suggest_route          # noqa: E402
 
 cfg = load_config()
@@ -41,6 +44,9 @@ DB = cfg["database"]
 SNAPS = cfg["snapshot_dir"]
 MODEL_PATH = Path(__file__).resolve().parent.parent / "models" / "jam_predictor.joblib"
 OFFLINE_AFTER_S = 60          # no data for 60 s -> camera shown as OFFLINE (grey)
+OFFICER_PHOTOS = Path(DB).parent / "officer_photos"   # uploaded officer photos (data/ is never published)
+MAX_PHOTO_BYTES = 3 * 1024 * 1024
+storage.seed_officers(DB, DEMO_OFFICERS)              # first start: fictional demo roster
 app = Flask(__name__)
 VENDOR = Path(__file__).resolve().parent / "static" / "vendor"
 CDN = {"leaflet.js": "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js",
@@ -153,6 +159,84 @@ def api_cameras():
     if not is_officer():
         return login_required()
     return jsonify(data)
+
+
+# ---------------------------------------------------------------- officers on duty
+def _officer_json(o, names):
+    photo_v = o["photo"] or "drawn"     # changes when a photo is uploaded, so browsers reload it
+    return {"id": o["id"], "name": o["name"], "name_ar": o["name_ar"], "rank": o["rank"],
+            "rank_short": RANK_SHORT.get(o["rank"], ""), "badge": o["badge"], "unit": o["unit"],
+            "call_sign": o["call_sign"], "vehicle": o["vehicle"], "shift": o["shift"],
+            "lat": o["lat"], "lon": o["lon"], "has_photo": bool(o["photo"]),
+            "photo_url": f"/api/officers/{o['id']}/photo?v={photo_v}",
+            "assignment": None if not o["camera_id"] else {
+                "camera_id": o["camera_id"], "camera_name": names.get(o["camera_id"], o["camera_id"]),
+                "note": o["note"], "since": o["assigned_ts"]}}
+
+
+@app.route("/api/officers")
+@officer_only
+def api_officers():
+    names = {c["id"]: c["name"] for c in cfg["cameras"]}
+    return jsonify([_officer_json(o, names) for o in storage.list_officers(DB)])
+
+
+@app.route("/api/officers/<int:officer_id>/assign", methods=["POST"])
+@officer_only
+def api_assign_officer(officer_id):
+    body = request.get_json(silent=True)      # JSON only: a plain cross-site form can't send this
+    if not isinstance(body, dict):
+        return jsonify({"error": "send JSON"}), 400
+    camera_id = body.get("camera_id")
+    if camera_id not in {c["id"] for c in cfg["cameras"]}:
+        return jsonify({"error": "unknown camera"}), 400
+    note = str(body.get("note") or "").strip()[:200]
+    if not storage.assign_officer(DB, officer_id, camera_id, note, time.time()):
+        return jsonify({"error": "unknown officer"}), 404
+    return jsonify({"ok": True})
+
+
+@app.route("/api/officers/<int:officer_id>/clear", methods=["POST"])
+@officer_only
+def api_clear_officer(officer_id):
+    if not request.is_json:
+        return jsonify({"error": "send JSON"}), 400
+    return jsonify({"ok": storage.clear_officer(DB, officer_id, time.time())})
+
+
+@app.route("/api/officers/<int:officer_id>/photo")
+@officer_only
+def api_officer_photo(officer_id):
+    o = storage.get_officer(DB, officer_id)
+    if not o:
+        return Response(status=404)
+    if o["photo"] and (OFFICER_PHOTOS / o["photo"]).is_file():
+        return send_from_directory(OFFICER_PHOTOS, o["photo"])
+    return Response(avatar_svg(o), mimetype="image/svg+xml")
+
+
+@app.route("/api/officers/<int:officer_id>/photo", methods=["POST"])
+@officer_only
+def api_upload_officer_photo(officer_id):
+    """Real photo for an officer: decoded and re-encoded as a small square JPEG (never stored as sent)."""
+    if not storage.get_officer(DB, officer_id):
+        return jsonify({"error": "unknown officer"}), 404
+    if (request.content_length or 0) > MAX_PHOTO_BYTES:
+        return jsonify({"error": "photo too big (max 3 MB)"}), 413
+    f = request.files.get("photo")
+    data = f.read(MAX_PHOTO_BYTES + 1) if f else b""
+    img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR) if data else None
+    if img is None or len(data) > MAX_PHOTO_BYTES:
+        return jsonify({"error": "not a JPEG/PNG photo, or too big"}), 400
+    h, w = img.shape[:2]
+    side = min(h, w)                                          # centre square crop, then 320 px
+    img = img[(h - side) // 2:(h - side) // 2 + side, (w - side) // 2:(w - side) // 2 + side]
+    img = cv2.resize(img, (320, 320), interpolation=cv2.INTER_AREA)
+    OFFICER_PHOTOS.mkdir(parents=True, exist_ok=True)
+    name = f"officer_{officer_id}_{int(time.time())}.jpg"
+    cv2.imwrite(str(OFFICER_PHOTOS / name), img, [cv2.IMWRITE_JPEG_QUALITY, 88])
+    storage.set_officer_photo(DB, officer_id, name)
+    return jsonify({"ok": True})
 
 
 # ---------------------------------------------------------------- live camera view

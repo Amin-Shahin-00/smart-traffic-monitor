@@ -8,6 +8,8 @@ Tables:
   camera_state  - the latest status of every camera (what the live map shows)
   alerts        - every alert sent to officers, with its cause and duration
   incidents     - per-vehicle events: crash, near miss, weaving, wrong way, speeding, harsh braking
+  officers      - the traffic officers on the roster (name, rank, badge, unit, post location, photo)
+  assignments   - which officer was sent to which camera's road, and when they were free again
 """
 import json
 import os
@@ -42,6 +44,18 @@ CREATE TABLE IF NOT EXISTS incidents (
     snapshot TEXT, sent_ok INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_incidents ON incidents(camera_id, ts);
+
+CREATE TABLE IF NOT EXISTS officers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT, name_ar TEXT, rank TEXT, badge TEXT UNIQUE, unit TEXT, call_sign TEXT,
+    vehicle TEXT, shift TEXT, lat REAL, lon REAL, photo TEXT, on_duty INTEGER DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS assignments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    officer_id INTEGER, camera_id TEXT, note TEXT, ts REAL, cleared_ts REAL
+);
+CREATE INDEX IF NOT EXISTS idx_assignments ON assignments(officer_id, cleared_ts);
 """
 
 # Columns added in later versions (older database files don't have them yet)
@@ -135,6 +149,58 @@ def readings_since(db_path, since_ts):
     with connect(db_path) as c:
         return [dict(r) for r in c.execute(
             "SELECT * FROM readings WHERE ts >= ? ORDER BY ts", (since_ts,))]
+
+
+# ---------------------------------------------------------------- officers and assignments
+OFFICER_FIELDS = ("name", "name_ar", "rank", "badge", "unit", "call_sign", "vehicle", "shift", "lat", "lon")
+
+
+def seed_officers(db_path, officers):
+    """Fill an EMPTY roster (first start of the demo). Never touches an existing roster."""
+    with connect(db_path) as c:
+        if c.execute("SELECT COUNT(*) FROM officers").fetchone()[0]:
+            return 0
+        c.executemany(f"INSERT INTO officers ({', '.join(OFFICER_FIELDS)}) VALUES ({', '.join('?' * len(OFFICER_FIELDS))})",
+                      [tuple(o.get(k) for k in OFFICER_FIELDS) for o in officers])
+        return len(officers)
+
+
+def list_officers(db_path):
+    """Every officer with their open assignment (camera_id, note, assigned_ts are None when free)."""
+    with connect(db_path) as c:
+        return [dict(r) for r in c.execute(
+            """SELECT o.*, a.camera_id, a.note, a.ts AS assigned_ts
+               FROM officers o LEFT JOIN assignments a ON a.officer_id = o.id AND a.cleared_ts IS NULL
+               ORDER BY o.id""")]
+
+
+def get_officer(db_path, officer_id):
+    with connect(db_path) as c:
+        r = c.execute("SELECT * FROM officers WHERE id=?", (officer_id,)).fetchone()
+        return dict(r) if r else None
+
+
+def assign_officer(db_path, officer_id, camera_id, note, ts):
+    """Send an officer to a camera's road. Any earlier open assignment of theirs ends now."""
+    with connect(db_path) as c:
+        if not c.execute("SELECT 1 FROM officers WHERE id=?", (officer_id,)).fetchone():
+            return False
+        c.execute("UPDATE assignments SET cleared_ts=? WHERE officer_id=? AND cleared_ts IS NULL", (ts, officer_id))
+        c.execute("INSERT INTO assignments (officer_id, camera_id, note, ts) VALUES (?,?,?,?)",
+                  (officer_id, camera_id, note, ts))
+        return True
+
+
+def clear_officer(db_path, officer_id, ts):
+    """Mark the officer free again. False if they had no open assignment."""
+    with connect(db_path) as c:
+        return c.execute("UPDATE assignments SET cleared_ts=? WHERE officer_id=? AND cleared_ts IS NULL",
+                         (ts, officer_id)).rowcount > 0
+
+
+def set_officer_photo(db_path, officer_id, filename):
+    with connect(db_path) as c:
+        c.execute("UPDATE officers SET photo=? WHERE id=?", (filename, officer_id))
 
 
 def purge_old_snapshots(snapshot_dir, retention_hours):
