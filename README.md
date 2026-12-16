@@ -248,6 +248,14 @@ The standard YOLO model doesn't know the word "ambulance". To teach it:
 python tools/demo.py
 ```
 
+**All six cameras show real or 3D video.** CAM01-02 run YOLO live. CAM04-06 are three more real street videos
+(Cuttack junction, North Beach roadworks, Adare roundabout; credits in `clips/ATTRIBUTION.md`) that were analysed
+once by the same pipeline with `run_camera.py --record` and are replayed by `tools/replay_camera.py`, because this
+laptop's CPU can't run five YOLO cameras at once. Make the recordings once (a few minutes each):
+`powershell -ExecutionPolicy Bypass -File tools\record_cameras.ps1`. Their live view says where the footage is
+really from. The two low, side-on cameras (North Beach, Adare) have the near-miss/crash rules switched off in
+their `sites/*.yaml`: overlapping cars in a sideways view gave false near misses.
+
 **Presenting to judges: guided demo tour.** `python tools/demo.py --tour` opens the dashboard with a 12-step tour
 (or press **Demo tour** in the header). It walks through the overview, the map, real AI video, the live camera view,
 alerts, dangerous driving, the forecast, the smart traffic light video, the drivers' fastest route, the reports and

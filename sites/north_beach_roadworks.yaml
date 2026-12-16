@@ -1,0 +1,18 @@
+# Site settings for clips/north_beach_roadworks.mp4 (first 46 s of the original)
+# Source: Wikimedia Commons, "Contraflow traffic through roundabout on North Beach Road" (CC0)
+# Real roadworks: a traffic controller holds a STOP sign while cars pass the roundabout.
+# Processed at 1280 x 720. Used in the demo as CAM05 "Yajouz Rd".
+
+congestion:
+  road_polygon: [[380, 385], [1280, 385], [1280, 720], [0, 720], [0, 650]]
+  count_line: [[640, 385], [640, 720]]
+
+calibration:
+  image_points: []
+  world_points: []
+  meters_per_pixel: 0.05    # a 4.7 m car is ~200 px long close up but ~80 px further back; rough middle
+
+# Low camera looking across the road: overlapping cars would look like near misses (see
+# sites/adare_roundabout.yaml), so the per-vehicle danger rules are off here.
+behavior:
+  enabled: false

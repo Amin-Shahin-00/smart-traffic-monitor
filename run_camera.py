@@ -37,6 +37,7 @@ from traffic.emergency import EmergencyDetector
 from traffic.incidents import IncidentNotifier
 from traffic.live_stream import LiveStream
 from traffic.overlay import draw_overlay
+from traffic.recording import Recorder
 from traffic.reporter import Reporter
 from traffic.storage import purge_old_snapshots
 from traffic.traffic_light import TrafficLightController
@@ -84,6 +85,9 @@ def main():
     ap.add_argument("--loop", action="store_true", help="demo: replay the video file forever")
     ap.add_argument("--realtime", action="store_true",
                     help="demo: play a video file at normal speed, like a live camera")
+    ap.add_argument("--record", default=None, metavar="DIR",
+                    help="analyse a video file once and save the results for tools/replay_camera.py "
+                         "(nothing is sent to the dashboard or Telegram)")
     args = ap.parse_args()
 
     if hasattr(sys.stdout, "reconfigure"):
@@ -117,6 +121,13 @@ def main():
     emergency = EmergencyDetector(cfg["emergency"]) if cfg["emergency"]["enabled"] else None
     light = TrafficLightController(cfg["traffic_light"], cfg["emergency"]["priority_hold_seconds"])
     reporter = Reporter(cfg, mode=args.mode)
+    recorder = None
+    if args.record:
+        if not is_file:
+            sys.exit("--record needs a video file")
+        args.loop = args.realtime = False
+        recorder = reporter = Recorder(args.record, cam["id"])
+        telegram.send = lambda *a, **k: False      # a recording never messages the police
 
     # Live view for officers (only works while somebody is watching - see traffic/live_stream.py)
     stream, stream_url = None, None
@@ -143,6 +154,8 @@ def main():
 
     frame_idx, last_report, last_log, last_purge = 0, -1e9, -1, 0.0
     start_wall = time.time()
+    if recorder:
+        recorder.start_wall = start_wall
     failures, last_emergency_alert = 0, -1e9
     cause, status = None, GREEN
     values = {"occupancy": 0.0, "avg_speed": None, "n_vehicles": 0, "rising": False}
@@ -185,6 +198,8 @@ def main():
                 continue
 
             tick = time.perf_counter()
+            if recorder:
+                recorder.t = t
             # 1) night / fog handling
             frame = conditions.ensure_color(frame)
             cond = conditions.assess(frame, cfg["conditions"])
@@ -295,7 +310,7 @@ def main():
 
             want_preview = args.preview_dir and int(t) // 10 != last_preview
             want_stream = stream is not None and stream.viewers > 0   # an officer is watching
-            if args.show or want_preview or want_stream:
+            if args.show or want_preview or want_stream or recorder:
                 # Always blur BEFORE showing or saving anything
                 view = privacy.anonymize(frame, result["vehicle_boxes"], result["persons"],
                                          priv["blur_faces"], priv["blur_plates"])
@@ -308,6 +323,9 @@ def main():
                                 privacy.limit_resolution(view, 1280))
                 if want_stream:
                     stream.update(privacy.limit_resolution(view, priv.get("live_max_width", 960)))
+                if recorder:
+                    recorder.frame(privacy.limit_resolution(view, priv.get("live_max_width", 960)),
+                                   fps / det_cfg["process_every_n_frames"])
                 if args.show:
                     cv2.imshow("Smart Traffic Monitor", view)
                     if cv2.waitKey(1) & 0xFF == ord("q"):
@@ -320,6 +338,9 @@ def main():
             log.writerow([int(t)] + [""] * 14 + ["|".join(dict.fromkeys(pending_events))])
         if log_file:
             log_file.close()
+        if recorder:
+            recorder.close()
+            print(f"  recording saved: {args.record} ({recorder.frames} frames)")
         cv2.destroyAllWindows()
 
     print("\nSummary")

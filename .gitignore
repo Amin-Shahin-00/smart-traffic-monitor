@@ -6,6 +6,7 @@ models/
 *.pt
 clips/*
 !clips/ATTRIBUTION.md
+recordings/
 dashboard/static/vendor/
 logs/
 .pytest_cache/

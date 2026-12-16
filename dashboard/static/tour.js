@@ -10,7 +10,7 @@
     {page: "/officer", target: "#map", title: "Every junction on one map",
      text: "Green is free flow, yellow is building up, red is congested. The officer sees the whole area at once instead of waiting for a phone call."},
     {page: "/officer", target: "#cams", title: "Real AI on real street video",
-     text: "University St North and South run YOLO on real recorded street video, live on this laptop: it finds each vehicle, follows it and measures its speed. The other cameras send simulated data."},
+     text: "Five cameras show real street video. University St North and South are analysed by YOLO live on this laptop: it finds each vehicle, follows it and measures its speed. Three more real videos were analysed the same way in advance and replay here. Queen Rania St is a 3D simulation for dangerous driving."},
     {page: "/officer", action: () => window.openCamera && openCamera("CAM02"), target: ".modal-box",
      title: "What the camera sees",
      text: "The live view an officer can open. Every vehicle has a box, an ID and a speed. Faces and number plates are blurred on the device, and nothing is recorded."},

@@ -1,0 +1,13 @@
+# Site settings for clips/cuttack_junction.webm
+# Source: Wikimedia Commons, "Moving vehicles in Link road, Cuttack, Odisha" (CC BY-SA 3.0)
+# A real busy junction filmed from a fixed, raised position. Video is 1080 x 606.
+# Used in the demo as CAM04 "Al-Shaheed St" (recorded once with run_camera.py --record).
+
+congestion:
+  road_polygon: [[0, 380], [1080, 335], [1080, 606], [0, 606]]
+  count_line: [[0, 490], [1080, 470]]
+
+calibration:
+  image_points: []          # no measured road rectangle -> simple rule below (rough speeds)
+  world_points: []
+  meters_per_pixel: 0.045   # a 4.5 m car is about 100 px long near the bottom of the view

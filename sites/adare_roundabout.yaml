@@ -1,0 +1,19 @@
+# Site settings for clips/adare_roundabout.ogv
+# Source: Wikimedia Commons, "Adare Roundabout 2016-09-03 08 795" (CC BY-SA 4.0)
+# A real roundabout filmed from a tripod at the roadside. Processed at 1280 x 720.
+# Used in the demo as CAM06 "Sports City Circle".
+
+congestion:
+  road_polygon: [[0, 335], [1280, 300], [1280, 720], [0, 720]]
+  count_line: [[640, 300], [640, 720]]
+
+calibration:
+  image_points: []
+  world_points: []
+  meters_per_pixel: 0.05    # a 4.3 m car is ~190 px long close up but ~70 px on the far side; rough middle
+
+# The camera stands at road height and looks ACROSS the road, so cars in different lanes overlap in
+# the picture. The near-miss / crash rules need a high camera looking along the road: here they gave
+# 14 false "near misses" in 52 s. Off for this site; congestion is still measured.
+behavior:
+  enabled: false
