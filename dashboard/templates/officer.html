@@ -117,7 +117,10 @@
 <input type="file" id="photoInput" accept="image/jpeg,image/png" hidden onchange="uploadPhoto(this)">
 
 <!-- Pop-up notices for new alerts -->
-<div id="toasts" aria-live="polite"></div>
+<div id="toastDock">
+  <button id="toastToggle" class="toast-toggle" onclick="toggleToasts()" aria-controls="toasts" hidden></button>
+  <div id="toasts" aria-live="polite"></div>
+</div>
 {% endblock %}
 {% block scripts %}
 <script>
@@ -241,6 +244,29 @@ function showToast(cls, html, ms) {
   setTimeout(() => el.remove(), ms);
 }
 const dismiss = `<button class="btn ghost sm" onclick="this.closest('.toast').remove()">Dismiss</button>`;
+
+// Minimize / show all pop-ups. Remembered across page reloads; new pop-ups keep arriving while minimized.
+let toastsMinimized = localStorage.getItem("toastsMinimized") === "1";
+function toggleToasts() {
+  toastsMinimized = !toastsMinimized;
+  localStorage.setItem("toastsMinimized", toastsMinimized ? "1" : "0");
+  updateToastToggle();
+}
+function updateToastToggle() {
+  const box = document.getElementById("toasts"), btn = document.getElementById("toastToggle");
+  const n = box.children.length;
+  box.hidden = toastsMinimized;
+  btn.hidden = n === 0;
+  btn.setAttribute("aria-expanded", String(!toastsMinimized));
+  btn.classList.toggle("collapsed", toastsMinimized);
+  const urgent = [...box.children].some(t => t.classList.contains("red"));
+  btn.classList.toggle("urgent", toastsMinimized && urgent);
+  btn.innerHTML = toastsMinimized
+    ? `${icon("alert")}<span>${n} alert${n === 1 ? "" : "s"} hidden</span><b>Show</b>`
+    : `<span>${n} alert${n === 1 ? "" : "s"}</span><b>Minimize</b>`;
+}
+new MutationObserver(updateToastToggle).observe(document.getElementById("toasts"), {childList: true});
+updateToastToggle();
 
 function incidentToast(i) {
   showToast(i.severity === "high" ? "red" : "orange",
